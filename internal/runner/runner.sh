@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Trap handlers (on_exit and the job's cleanup) are invoked indirectly.
-# shellcheck disable=SC2317
 # gatehaul runner: the remote half of gatehaul (docs/SPEC.md section 5).
 #
 # The controller sends this script on the stdin of "bash -s", after a short
@@ -119,6 +117,7 @@ die() {
   exit 1
 }
 
+# shellcheck disable=SC2317,SC2329 # installed with "trap on_exit EXIT" in main
 on_exit() {
   if [ -n "$TMPD" ]; then
     rm -rf -- "$TMPD"
@@ -1165,6 +1164,7 @@ PATCH_FIELD=
 # shellcheck disable=SC2016 # expanded by the child shell, on purpose
 SESSION_WRAPPER='read -ra f </proc/$$/stat; printf "%s\n" "${f[5]}" >"$2"; exec bash -o pipefail "$1"'
 
+# shellcheck disable=SC2317,SC2329 # installed with "trap job_exit EXIT" in job_main
 job_exit() {
   trap - EXIT
   if [ ! -e "$JD/exit.json" ]; then
@@ -1587,6 +1587,7 @@ job_main() {
 main() {
   if [ "${1:-}" = "__job" ]; then
     job_main "${2:-}"
+    # shellcheck disable=SC2317 # job_main always exits; this line is a guard
     exit 0
   fi
   exec 3>&1 1>&2
