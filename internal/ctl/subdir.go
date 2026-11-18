@@ -53,9 +53,19 @@ func guardedCommand(dir, sha, cmd string) string {
 // rerun is the command that runs job d again, as the user would type it, with
 // self naming gatehaul (Config.Self).
 func rerun(self string, d job.Dispatch) string {
-	s := commandLine(self, d.Kind)
+	verb := d.Kind
+	if d.Gate != nil {
+		verb = "gate"
+	}
+	s := commandLine(self, verb)
 	if d.Dir != "" {
 		s += " --cd " + shellQuote(d.Dir)
+	}
+	if d.Gate != nil {
+		s += " --parser " + d.Gate.Parser
+		if d.Gate.AcceptDrop {
+			s += " --accept-drop"
+		}
 	}
 	return s + " -- " + shellQuote(d.Cmd)
 }

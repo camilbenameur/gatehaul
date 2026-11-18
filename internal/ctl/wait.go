@@ -24,6 +24,9 @@ type jobResult struct {
 	code   out.Code // host_replaced when the host was recreated
 	done   bool
 	patch  *patchOutcome // gen jobs that succeeded: what became of the patch
+
+	// verdict is the gate's decision for a gate job that succeeded.
+	verdict *GateReport
 }
 
 // WaitOptions configures Wait. IDs are full ids or unique prefixes; none means
@@ -57,6 +60,9 @@ type JobReport struct {
 
 	// Patch is set for a gen job that succeeded.
 	Patch *PatchReport `json:"patch,omitempty"`
+
+	// Gate is set for a gate job whose command succeeded.
+	Gate *GateReport `json:"gate,omitempty"`
 }
 
 // Report is the one JSON object that run and wait print.
@@ -100,6 +106,7 @@ func (c *Controller) Wait(ctx context.Context, o WaitOptions) int {
 		return c.fail(o.JSON, e)
 	}
 	c.applyFinished(ctx, rs, false)
+	c.judgeFinished(ctx, rs)
 	return c.report(rs, o.Any, o.JSON)
 }
 
@@ -362,7 +369,7 @@ func (c *Controller) markLost(r *jobResult, code out.Code, stage, reason, hostID
 
 // exitFor is the exit code of a set of jobs: 3 while the wanted ones are not
 // done, else 5 if any ended on infrastructure, 6 if the patch of a gen job was
-// refused, 1 if any is red, else 0.
+// refused, 4 if a gate found a false green, 1 if any is red, else 0.
 func exitFor(rs []*jobResult, any bool) int {
 	n := countDone(rs)
 	if n == 0 || (!any && n < len(rs)) {
@@ -378,7 +385,9 @@ func exitFor(rs []*jobResult, any bool) int {
 			code = out.ExitInfra
 		case ec == out.ExitPatchRefused && code != out.ExitInfra:
 			code = out.ExitPatchRefused
-		case ec == out.ExitRed && code != out.ExitInfra && code != out.ExitPatchRefused:
+		case ec == out.ExitFalseGreen && code != out.ExitInfra && code != out.ExitPatchRefused:
+			code = out.ExitFalseGreen
+		case ec == out.ExitRed && code == out.ExitOK:
 			code = out.ExitRed
 		}
 	}
@@ -391,6 +400,9 @@ func (r *jobResult) exit() int {
 	if r.done && r.patch != nil && r.patch.err != nil {
 		return r.patch.err.Exit
 	}
+	if r.verdict != nil && r.state == job.Succeeded {
+		return r.verdict.Exit
+	}
 	return r.state.ExitCode()
 }
 
@@ -401,7 +413,9 @@ func (r *jobResult) next(self string) string {
 		return commandLine(self, "wait", r.d.ID)
 	case r.code == out.CodeHostReplaced, r.code == out.CodeHostGone:
 		return rerun(self, r.d)
-	case r.state != job.Succeeded:
+	case r.verdict != nil && r.verdict.Exit == out.ExitInfra:
+		return commandLine(self, "wait", r.d.ID) // the verdict is computed again
+	case r.verdict != nil && r.verdict.Exit != out.ExitOK, r.state != job.Succeeded:
 		return commandLine(self, "log", r.d.ID)
 	case r.patch != nil:
 		return r.patch.next
@@ -424,6 +438,12 @@ func (r *jobResult) jobReport(self string) JobReport {
 		CommandExit: r.status.ExitCode, SHA: r.d.SHA, Host: r.d.Host, QueuePos: r.status.QueuePos,
 		LogTail: r.tail(), LogTruncated: r.status.Truncated, TreeDirty: r.status.TreeDirty, Next: r.next(self),
 		Ref: r.d.Ref, Dir: r.d.Dir,
+	}
+	if v := r.verdict; v != nil {
+		jr.Gate = v
+		if v.Exit != out.ExitOK {
+			jr.Code, jr.FailureKind, jr.Stage, jr.Reason = string(v.Code), job.KindGate, stageVerdict, v.Reason
+		}
 	}
 	if r.patch != nil {
 		jr.Patch = r.patch.report()
@@ -466,6 +486,7 @@ func (c *Controller) report(rs []*jobResult, any, asJSON bool) int {
 func writeJobText(w io.Writer, r *jobResult, self string) {
 	fmt.Fprintf(w, "job=%s state=%s exit=%d\n", r.d.ID, r.state, r.exit())
 	writePatchText(w, r)
+	writeVerdictText(w, r)
 	if r.state != job.Succeeded || r.code != "" {
 		var f []string
 		for _, kv := range [][2]string{
@@ -488,6 +509,9 @@ func writeJobText(w io.Writer, r *jobResult, self string) {
 	}
 	if n := r.next(self); n != "" {
 		fmt.Fprintf(w, "next: %s\n", n)
+	}
+	if v := r.verdict; v != nil && v.Exit != out.ExitOK {
+		fmt.Fprintf(w, "Fix: %s\n", v.Fix)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/camilbenameur/gatehaul/internal/bundle"
 	"github.com/camilbenameur/gatehaul/internal/detect"
+	"github.com/camilbenameur/gatehaul/internal/gate"
 	"github.com/camilbenameur/gatehaul/internal/host"
 	"github.com/camilbenameur/gatehaul/internal/job"
 	"github.com/camilbenameur/gatehaul/internal/out"
@@ -27,6 +28,10 @@ type RunOptions struct {
 	JSON    bool
 	Dir     string // --cd: run in this directory of the repository, relative to its root
 	Cmd     []string
+
+	// Gate marks a job of "gatehaul gate": the command is wrapped so that a
+	// JUnit report reaches the log (gate.Wrap), and the spec is recorded.
+	Gate *job.GateSpec
 }
 
 // Run sends a commit to a host, queues the command and waits at most
@@ -128,6 +133,9 @@ func (c *Controller) dispatch(ctx context.Context, o RunOptions, kind string, al
 	if subdir != "" {
 		cmdStr = guardedCommand(subdir, sha, cmdStr)
 	}
+	if o.Gate != nil {
+		cmdStr = gate.Wrap(cmdStr, o.Gate.Nonce)
+	}
 	req := runner.SubmitRequest{
 		ID: id, Key: job.BranchKey(fullRef), SHA: sha, Kind: kind,
 		Prio: o.Prio, Timeout: o.Timeout, Cmd: cmdStr,
@@ -140,7 +148,7 @@ func (c *Controller) dispatch(ctx context.Context, o RunOptions, kind string, al
 	d := job.Dispatch{
 		ID: id, Repo: c.Repo, Host: h.DisplayName, HostNum: h.Num, HostID: p.HostID, HostName: h.Name, Ref: fullRef,
 		Key: req.Key, SHA: sha, Kind: req.Kind, Cmd: CommandString(o.Cmd), Dir: subdir, Fingerprint: req.Fingerprint,
-		SubmittedAt: c.Clock.Now().UTC().Format(time.RFC3339),
+		SubmittedAt: c.Clock.Now().UTC().Format(time.RFC3339), Gate: o.Gate,
 	}
 	if kind == runner.KindGen {
 		// The patch of a gen job is applied to this work tree and no other.

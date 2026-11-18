@@ -139,6 +139,41 @@ func cmdRun(ctx context.Context, name string, args []string, stdout, stderr io.W
 	return ctrl.Run(ctx, ro)
 }
 
+// cmdGate runs "gate": the arguments of run, plus the parser and --accept-drop.
+// The command after "--" is optional: without it, the detected gate runs.
+func cmdGate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs, c := newFlags("gate", stderr)
+	hostN := fs.Int("host", 0, "run on gatehaul-N (default: the first running host)")
+	prio := fs.Int("prio", ctl.DefaultPrio, "priority 0 to 9, lower runs first")
+	timeout := fs.Duration("timeout", ctl.DefaultTimeout, "kill the command after this long")
+	block := fs.Duration("block", ctl.DefaultBlock, "wait at most this long, then return the job id")
+	cd := fs.String("cd", "", "run the gate in this directory of the repository, relative to its root (-C is the local directory)")
+	parser := fs.String("parser", "", "how to count the tests of <cmd>: go-test-json, junit or auto (default: auto)")
+	acceptDrop := fs.Bool("accept-drop", false, "a person approves a count below the ratchet, or a gate that differs from the approved one")
+	const synopsis = "gatehaul gate [<ref>] [--host N] [--prio P] [--timeout D] [--block D] [--cd DIR] [--parser P] [--accept-drop] [--json] [-- <cmd>]"
+	before, after, _ := splitDash(args)
+	pos, err := parseInterspersed(fs, before)
+	if err != nil {
+		return flagExit(err)
+	}
+	if len(pos) > 1 {
+		return usageFail(stderr, *c.json, "unexpected argument "+pos[1], synopsis)
+	}
+	if *hostN < 0 {
+		return usageFail(stderr, *c.json, "--host must be a host number", synopsis)
+	}
+	ref := ""
+	if len(pos) == 1 {
+		ref = pos[0]
+	}
+	ctrl, code := newController(ctx, c, stdout, stderr)
+	if ctrl == nil {
+		return code
+	}
+	ro := ctl.RunOptions{Ref: ref, Host: *hostN, Prio: *prio, Timeout: *timeout, Block: *block, JSON: *c.json, Dir: *cd, Cmd: after}
+	return ctrl.Gate(ctx, ctl.GateOptions{RunOptions: ro, Parser: *parser, AcceptDrop: *acceptDrop})
+}
+
 func cmdApply(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs, c := newFlags("apply", stderr)
 	allowSensitive := fs.Bool("allow-sensitive", false, "apply a patch that touches sensitive paths (gatehaul.toml, workflows, hooks)")

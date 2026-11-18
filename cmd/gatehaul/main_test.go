@@ -40,7 +40,7 @@ func TestNoArgumentsIsUsage(t *testing.T) {
 }
 
 func TestUnknownAndPlannedCommandsGiveAFix(t *testing.T) {
-	for _, cmd := range []string{"frobnicate", "gate"} {
+	for _, cmd := range []string{"frobnicate", "hook"} {
 		code, _, stderr := call(cmd)
 		if code != out.ExitUsage || !strings.Contains(stderr, "Fix: ") {
 			t.Errorf("%s: code %d, stderr %q", cmd, code, stderr)
@@ -57,6 +57,8 @@ func TestControllerCommandsRejectBadInvocations(t *testing.T) {
 		{"gen"},
 		{"gen", "--"},
 		{"gen", "main", "other", "--", "true"},
+		{"gate", "main", "other"},
+		{"gate", "--host", "-1"},
 		{"apply", "a", "b"},
 		{"cancel", "a", "b"},
 		{"wait", "--any", "--all"},
@@ -80,7 +82,7 @@ func TestControllerCommandsRejectBadInvocations(t *testing.T) {
 
 func TestHelpListsTheControllerCommands(t *testing.T) {
 	_, stdout, _ := call("help")
-	for _, want := range []string{"gatehaul run", "gatehaul gen", "gatehaul apply", "gatehaul wait", "gatehaul log", "gatehaul status", "gatehaul queue", "gatehaul up", "gatehaul down"} {
+	for _, want := range []string{"gatehaul run", "gatehaul gen", "gatehaul gate", "gatehaul apply", "gatehaul wait", "gatehaul log", "gatehaul status", "gatehaul queue", "gatehaul up", "gatehaul down"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("help lacks %q", want)
 		}

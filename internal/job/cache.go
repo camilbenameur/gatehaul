@@ -44,6 +44,22 @@ type Dispatch struct {
 	// AllowSensitive is set when gen ran with --allow-sensitive, so that wait
 	// and apply keep the opt-in.
 	AllowSensitive bool `json:"allow_sensitive,omitempty"`
+
+	// Gate is set for a job dispatched by "gatehaul gate": what the verdict
+	// needs once the job has ended, possibly in another process (wait).
+	Gate *GateSpec `json:"gate,omitempty"`
+}
+
+// GateSpec is what a gate job records at dispatch time. Nonce is drawn for
+// this job and marks the lines of its report in the log; Policy is the
+// fingerprint of the gate that was approved; AcceptDrop keeps the decision of
+// the person who ran the gate with --accept-drop, so that a wait that ends the
+// job later reaches the same verdict.
+type GateSpec struct {
+	Parser     string `json:"parser"`
+	Nonce      string `json:"nonce"`
+	Policy     string `json:"policy"`
+	AcceptDrop bool   `json:"accept_drop,omitempty"`
 }
 
 // ErrNotFound means no cached job matches.
@@ -340,6 +356,28 @@ func (c *Cache) LoadApplied(id string) (a Applied, ok bool, err error) {
 		return Applied{}, false, err
 	}
 	return a, true, nil
+}
+
+// SaveVerdict stores the verdict of a gate job in jobs/<id>/verdict.json, so
+// that it is computed once: the ratchet moves once, and a later wait reports
+// the same thing.
+func (c *Cache) SaveVerdict(id string, v any) error {
+	if !runner.IDPattern.MatchString(id) {
+		return fmt.Errorf("invalid job id %q", id)
+	}
+	return writeJSON(filepath.Join(c.jobDir(id), "verdict.json"), v)
+}
+
+// LoadVerdict reads the stored verdict into v. ok is false when there is none.
+func (c *Cache) LoadVerdict(id string, v any) (ok bool, err error) {
+	if !runner.IDPattern.MatchString(id) {
+		return false, nil
+	}
+	err = readJSON(filepath.Join(c.jobDir(id), "verdict.json"), v)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func one(hits []Dispatch, what string) (Dispatch, error) {

@@ -2,8 +2,8 @@
 // sandboxes and refuses green verdicts without proof that the tests ran.
 //
 // This release implements "doctor", "version", "up", "down", "run", "gen",
-// "apply", "wait", "log", "status", "queue" and "cancel"; the other commands are on the
-// roadmap in docs/SPEC.md.
+// "apply", "wait", "log", "status", "queue", "cancel" and "gate"; the other
+// commands are on the roadmap in docs/SPEC.md.
 package main
 
 import (
@@ -35,7 +35,7 @@ func main() {
 
 // planned lists the commands of v0.1 that are not implemented yet.
 var planned = map[string]bool{
-	"gate": true, "hook": true,
+	"hook": true,
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -50,6 +50,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return cmdVersion(args[1:], stdout, stderr)
 	case cmd == "run" || cmd == "gen":
 		return cmdRun(ctx, cmd, args[1:], stdout, stderr)
+	case cmd == "gate":
+		return cmdGate(ctx, args[1:], stdout, stderr)
 	case cmd == "apply":
 		return cmdApply(ctx, args[1:], stdout, stderr)
 	case cmd == "wait":
@@ -104,6 +106,12 @@ Usage:
   gatehaul gen [<ref>] [--host N] [--prio P] [--timeout D] [--block D] [--cd DIR] [--allow-sensitive] [--json] -- <cmd>
                      like run, then apply the sanitised patch of the files <cmd> changed
                      to your working tree (a refused patch exits 6)
+  gatehaul gate [<ref>] [--host N] [--prio P] [--timeout D] [--block D] [--cd DIR] [--parser P] [--accept-drop] [--json] [-- <cmd>]
+                     run the tests like run, then decide here, from the log, whether
+                     they really ran: no test executed, fewer than the ratchet, or a
+                     tree left dirty is a false green (exit 4). <cmd> defaults to the
+                     detected Go or pytest gate; --accept-drop is for a person to
+                     approve a lower count or a changed gate
   gatehaul apply [<id>] [--allow-sensitive] [--json]
                      apply the patch of a gen job that was not applied yet
   gatehaul wait [<id>...] [--any|--all] [--block D] [--json]
@@ -119,7 +127,7 @@ Usage:
                      the same as status without an id
   gatehaul version [--json]
 
-Planned for v0.1: gate, hook.
+Planned for v0.1: hook.
 
 Exit codes: 0 ok, 1 failed, 2 usage, 3 still running, 4 false green, 5 environment, 6 patch refused.
 `)
