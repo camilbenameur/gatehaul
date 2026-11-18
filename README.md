@@ -108,6 +108,7 @@ gatehaul run --cd src/api -- go test ./...   # same, in a subdirectory of the re
 gatehaul wait                    # waits for the pending job of HEAD; never cancels it
 gatehaul log --tail 50           # the end of its log
 gatehaul status                  # what runs and what waits on each host (never wakes one)
+gatehaul cancel                  # stops the pending job of HEAD (or: cancel <id>); safe to repeat
 gatehaul gen -- gofmt -w .       # runs, then applies the patch of the files it changed
 gatehaul down                    # stops the codespaces that run nothing
 ```
@@ -124,7 +125,8 @@ gatehaul down                    # stops the codespaces that run nothing
 | ✅ | `gen` and `apply`: patches checked on a tree diff (symlinks, `.git`, `..`, Windows 8.3 names, case collisions, LFS, size bombs), sensitive paths refused or listed, transactional apply | done |
 | 🔜 | Gates with proof of execution: zero tests fails, the test count only goes down with human approval, a false green exits 4 | next |
 | ✅ | Read-only `status` and `queue`: each host's running job and queue, or one job's state, without waking a stopped codespace | done |
-| 🔜 | Several codespaces behind one queue: `cancel`, `wait --any`, priorities | next |
+| ✅ | `cancel` stops a queued or running job and everything it started; safe to repeat. `wait --any` returns when the first of several jobs ends | done |
+| 🔜 | Several codespaces behind one queue, with priorities | next |
 | 🔜 | A Claude Code `Stop` hook that refuses to end a turn without a green gate on `HEAD` | next |
 | ✅ | Claude Code plugin and skill, with a checksum-verified installer | done |
 | ✅ | Pre-release binaries for Linux, macOS and Windows, with `SHA256SUMS` | done |
