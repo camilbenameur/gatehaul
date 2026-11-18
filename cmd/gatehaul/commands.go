@@ -202,6 +202,26 @@ func cmdLog(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return ctrl.Log(ctx, ctl.LogOptions{ID: id, Grep: *grep, Since: *since, Tail: *tail, JSON: *c.json})
 }
 
+func cmdCancel(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs, c := newFlags("cancel", stderr)
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		return flagExit(err)
+	}
+	if len(pos) > 1 {
+		return usageFail(stderr, *c.json, "unexpected argument "+pos[1], "gatehaul cancel [<id>] [--json]")
+	}
+	id := ""
+	if len(pos) == 1 {
+		id = pos[0]
+	}
+	ctrl, code := newController(ctx, c, stdout, stderr)
+	if ctrl == nil {
+		return code
+	}
+	return ctrl.Cancel(ctx, ctl.CancelOptions{ID: id, JSON: *c.json})
+}
+
 // cmdStatus runs "status [<id>]" and "queue", which takes no id.
 func cmdStatus(ctx context.Context, name string, args []string, stdout, stderr io.Writer) int {
 	fs, c := newFlags(name, stderr)

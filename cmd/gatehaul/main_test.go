@@ -40,7 +40,7 @@ func TestNoArgumentsIsUsage(t *testing.T) {
 }
 
 func TestUnknownAndPlannedCommandsGiveAFix(t *testing.T) {
-	for _, cmd := range []string{"frobnicate", "gate", "cancel"} {
+	for _, cmd := range []string{"frobnicate", "gate"} {
 		code, _, stderr := call(cmd)
 		if code != out.ExitUsage || !strings.Contains(stderr, "Fix: ") {
 			t.Errorf("%s: code %d, stderr %q", cmd, code, stderr)
@@ -58,6 +58,7 @@ func TestControllerCommandsRejectBadInvocations(t *testing.T) {
 		{"gen", "--"},
 		{"gen", "main", "other", "--", "true"},
 		{"apply", "a", "b"},
+		{"cancel", "a", "b"},
 		{"wait", "--any", "--all"},
 		{"up", "-n", "0"},
 		{"up", "stray"},

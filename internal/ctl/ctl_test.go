@@ -72,6 +72,7 @@ type fakeAPI struct {
 	waitFn     func(runner.WaitRequest) ([]runner.JobStatus, error)
 	logFn      func(runner.LogRequest) (runner.LogChunk, error)
 	patchFn    func(id string) (runner.PatchData, error)
+	cancelFn   func(id string) (runner.JobStatus, error)
 	patchCalls int
 }
 
@@ -127,8 +128,11 @@ func (f *fakeAPI) Patch(_ context.Context, id string) (runner.PatchData, error) 
 	return f.patchFn(id)
 }
 
-func (f *fakeAPI) Cancel(context.Context, string) (runner.JobStatus, error) {
-	return runner.JobStatus{}, fmt.Errorf("not used")
+func (f *fakeAPI) Cancel(_ context.Context, id string) (runner.JobStatus, error) {
+	if f.cancelFn == nil {
+		return runner.JobStatus{}, fmt.Errorf("not used")
+	}
+	return f.cancelFn(id)
 }
 
 // fakeBackend is a host.Backend with scripted hosts.

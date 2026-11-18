@@ -2,7 +2,7 @@
 // sandboxes and refuses green verdicts without proof that the tests ran.
 //
 // This release implements "doctor", "version", "up", "down", "run", "gen",
-// "apply", "wait", "log", "status" and "queue"; the other commands are on the
+// "apply", "wait", "log", "status", "queue" and "cancel"; the other commands are on the
 // roadmap in docs/SPEC.md.
 package main
 
@@ -35,7 +35,7 @@ func main() {
 
 // planned lists the commands of v0.1 that are not implemented yet.
 var planned = map[string]bool{
-	"cancel": true, "gate": true, "hook": true,
+	"gate": true, "hook": true,
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -56,6 +56,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return cmdWait(ctx, args[1:], stdout, stderr)
 	case cmd == "log":
 		return cmdLog(ctx, args[1:], stdout, stderr)
+	case cmd == "cancel":
+		return cmdCancel(ctx, args[1:], stdout, stderr)
 	case cmd == "status" || cmd == "queue":
 		return cmdStatus(ctx, cmd, args[1:], stdout, stderr)
 	case cmd == "up":
@@ -107,6 +109,9 @@ Usage:
   gatehaul wait [<id>...] [--any|--all] [--block D] [--json]
                      wait for jobs; never cancels them (a finished gen job is applied)
   gatehaul log [<id>] [--grep RE] [--since N] [--tail N] [--json]
+  gatehaul cancel [<id>] [--json]
+                     stop a queued or running job (default: the unfinished job of HEAD);
+                     a job that already ended is left as it is, so it is safe to repeat
   gatehaul status [<id>] [--json]
                      read-only: the state of one job, or of every host and its queue;
                      never starts a stopped host and never waits
@@ -114,7 +119,7 @@ Usage:
                      the same as status without an id
   gatehaul version [--json]
 
-Planned for v0.1: cancel, gate, hook.
+Planned for v0.1: gate, hook.
 
 Exit codes: 0 ok, 1 failed, 2 usage, 3 still running, 4 false green, 5 environment, 6 patch refused.
 `)
