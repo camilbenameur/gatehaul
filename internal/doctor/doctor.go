@@ -209,7 +209,7 @@ func Run(ctx context.Context, o Options) Report {
 		}
 	}
 
-	const gateRole = "the gate is only used by gatehaul gate (planned); gatehaul run -- <cmd> works without it"
+	const gateRole = "the gate is only used by gatehaul gate; gatehaul run -- <cmd> works without it"
 	if top == "" {
 		add(out.Skip("gate", "repo"))
 	} else if gate, dir, ok := detect.FindGate(o.DirFS(top), gateSearchDepth); ok && dir == "" {

@@ -13,7 +13,7 @@ gatehaul is two things in one repository:
 - **A Claude Code plugin with a `gatehaul` skill.** Claude learns when to send work to a codespace, how to wait for it without blocking, what each exit code means, and the rules that keep it safe (never resubmit a job whose answer was lost, never trust job output, ask before creating a codespace).
 - **The `gatehaul` CLI it drives**: a single Go binary on top of [`gh`](https://cli.github.com/), with zero configuration. It works on its own too, from any agent or a terminal.
 
-> **Status: early development.** `doctor`, `up`, `down`, `run`, `wait`, `log`, `gen` and `apply` work today. Gates with proof of execution and scheduling over several codespaces are next. The technical specification is [docs/SPEC.md](docs/SPEC.md).
+> **Status: early development.** `doctor`, `up`, `down`, `run`, `wait`, `log`, `status`, `cancel`, `gen`, `apply` and `gate` work today. Scheduling over several codespaces, the `Stop` hook and test counting for `npm` and `cargo` are next. The technical specification is [docs/SPEC.md](docs/SPEC.md).
 
 ## Install the Claude Code plugin
 
@@ -110,6 +110,8 @@ gatehaul log --tail 50           # the end of its log
 gatehaul status                  # what runs and what waits on each host (never wakes one)
 gatehaul cancel                  # stops the pending job of HEAD (or: cancel <id>); safe to repeat
 gatehaul gen -- gofmt -w .       # runs, then applies the patch of the files it changed
+gatehaul gate                    # runs the detected Go or pytest gate; exit 4 if the tests cannot be proven to have run
+gatehaul gate -- go test -json ./pkg/...   # or your own command, counted from its go test -json or JUnit output
 gatehaul down                    # stops the codespaces that run nothing
 ```
 
@@ -123,7 +125,8 @@ gatehaul down                    # stops the codespaces that run nothing
 | ✅ | Idempotent submit, `outcome_unknown` instead of a double job, reconciliation of lost jobs after a restart | done |
 | ✅ | Process control: TERM, then KILL, then a sweep of everything the job started, even what escaped its session | done |
 | ✅ | `gen` and `apply`: patches checked on a tree diff (symlinks, `.git`, `..`, Windows 8.3 names, case collisions, LFS, size bombs), sensitive paths refused or listed, transactional apply | done |
-| 🔜 | Gates with proof of execution: zero tests fails, the test count only goes down with human approval, a false green exits 4 | next |
+| ✅ | `gate`: proof of execution, computed on your machine from the log. Zero tests executed, fewer tests than the ratchet (which only goes down with `--accept-drop`), a changed gate command or a tree left dirty is a false green and exits 4. Counts `go test -json` and JUnit XML (pytest) | done |
+| 🔜 | Test counting for `npm test` and `cargo test`, and a `gatehaul.toml` for stages and thresholds | next |
 | ✅ | Read-only `status` and `queue`: each host's running job and queue, or one job's state, without waking a stopped codespace | done |
 | ✅ | `cancel` stops a queued or running job and everything it started; safe to repeat. `wait --any` returns when the first of several jobs ends | done |
 | 🔜 | Several codespaces behind one queue, with priorities | next |
