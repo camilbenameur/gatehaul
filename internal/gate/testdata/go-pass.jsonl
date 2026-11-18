@@ -1,0 +1,21 @@
+{"Time":"2026-11-18T01:04:02.670102988+01:00","Action":"start","Package":"example.com/tiny"}
+{"Time":"2026-11-18T01:04:02.675094653+01:00","Action":"run","Package":"example.com/tiny","Test":"TestAdd"}
+{"Time":"2026-11-18T01:04:02.675564777+01:00","Action":"output","Package":"example.com/tiny","Test":"TestAdd","Output":"=== RUN   TestAdd\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:02.675777686+01:00","Action":"run","Package":"example.com/tiny","Test":"TestAdd/small"}
+{"Time":"2026-11-18T01:04:02.675810134+01:00","Action":"output","Package":"example.com/tiny","Test":"TestAdd/small","Output":"=== RUN   TestAdd/small\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:02.675825017+01:00","Action":"output","Package":"example.com/tiny","Test":"TestAdd/small","Output":"--- PASS: TestAdd/small (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:02.675919759+01:00","Action":"pass","Package":"example.com/tiny","Test":"TestAdd/small","Elapsed":0}
+{"Time":"2026-11-18T01:04:02.675948282+01:00","Action":"run","Package":"example.com/tiny","Test":"TestAdd/zero"}
+{"Time":"2026-11-18T01:04:02.676001401+01:00","Action":"output","Package":"example.com/tiny","Test":"TestAdd/zero","Output":"=== RUN   TestAdd/zero\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:02.676021511+01:00","Action":"output","Package":"example.com/tiny","Test":"TestAdd/zero","Output":"--- PASS: TestAdd/zero (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:02.676026859+01:00","Action":"pass","Package":"example.com/tiny","Test":"TestAdd/zero","Elapsed":0}
+{"Time":"2026-11-18T01:04:02.676031656+01:00","Action":"output","Package":"example.com/tiny","Test":"TestAdd","Output":"--- PASS: TestAdd (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:02.676035653+01:00","Action":"pass","Package":"example.com/tiny","Test":"TestAdd","Elapsed":0}
+{"Time":"2026-11-18T01:04:02.676039438+01:00","Action":"run","Package":"example.com/tiny","Test":"TestSkipped"}
+{"Time":"2026-11-18T01:04:02.676042904+01:00","Action":"output","Package":"example.com/tiny","Test":"TestSkipped","Output":"=== RUN   TestSkipped\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:02.676046839+01:00","Action":"output","Package":"example.com/tiny","Test":"TestSkipped","Output":"    tiny_test.go:15: not today\n"}
+{"Time":"2026-11-18T01:04:02.676052278+01:00","Action":"output","Package":"example.com/tiny","Test":"TestSkipped","Output":"--- SKIP: TestSkipped (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:02.676056112+01:00","Action":"skip","Package":"example.com/tiny","Test":"TestSkipped","Elapsed":0}
+{"Time":"2026-11-18T01:04:02.676103513+01:00","Action":"output","Package":"example.com/tiny","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:02.677308048+01:00","Action":"output","Package":"example.com/tiny","Output":"ok  \texample.com/tiny\t0.007s\n"}
+{"Time":"2026-11-18T01:04:02.678194585+01:00","Action":"pass","Package":"example.com/tiny","Elapsed":0.008}

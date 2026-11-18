@@ -84,6 +84,23 @@ const (
 	CodeNoPatch       Code = "no_patch"
 	CodeJobNotDone    Code = "job_not_finished"
 	CodeStaleBase     Code = "stale_base"
+
+	// Verdicts of gate jobs. All of them exit 4 except no_gate_parser and
+	// gate_toml_unsupported, which refuse to start (exit 2).
+	// zero_tests: no test was executed. below_ratchet: fewer tests than the
+	// ratchet. tree_dirty_after: the command changed tracked files.
+	// unverifiable: the tests could not be counted. failed_tests_reported: the
+	// command exited 0 but its report holds failed tests. policy_changed: the
+	// gate (command, parser, directory) is not the one approved on first use.
+	CodeZeroTests       Code = "zero_tests"
+	CodeBelowRatchet    Code = "below_ratchet"
+	CodeTreeDirtyAfter  Code = "tree_dirty_after"
+	CodeUnverifiable    Code = "unverifiable"
+	CodeFailedTests     Code = "failed_tests_reported"
+	CodePolicyChanged   Code = "policy_changed"
+	CodeNoGateParser    Code = "no_gate_parser"
+	CodeGateTomlPlanned Code = "gate_toml_unsupported"
+	CodeRatchetError    Code = "ratchet_error"
 )
 
 // Level is the severity of a check.

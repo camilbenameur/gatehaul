@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="1" skipped="1" tests="5" time="0.058" timestamp="2026-11-18T01:05:46.250165+01:00" hostname="host"><testcase classname="test_tiny" name="test_add[1-2-3]" time="0.001" /><testcase classname="test_tiny" name="test_add[0-0-0]" time="0.001" /><testcase classname="test_tiny" name="test_skipped" time="0.000"><skipped type="pytest.skip" message="not today">/tmp/pyt/test_tiny.py:13: not today</skipped></testcase><testcase classname="test_tiny" name="test_boom" time="0.001"><failure message="assert 2 == 3&#10; +  where 2 = add(1, 1)">def test_boom():
+&gt;       assert add(1, 1) == 3
+E       assert 2 == 3
+E        +  where 2 = add(1, 1)
+
+test_tiny.py:19: AssertionError</failure></testcase><testcase classname="test_tiny" name="test_error" time="0.000"><error message="failed on setup with &quot;file /tmp/pyt/test_tiny.py, line 22&#10;  def test_error(missing_fixture):&#10;E       fixture 'missing_fixture' not found&#10;&gt;       available fixtures: capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory&#10;&gt;       use 'pytest --fixtures [testpath]' for help on them.&#10;&#10;/tmp/pyt/test_tiny.py:22&quot;">file /tmp/pyt/test_tiny.py, line 22
+  def test_error(missing_fixture):
+E       fixture 'missing_fixture' not found
+&gt;       available fixtures: capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory
+&gt;       use 'pytest --fixtures [testpath]' for help on them.
+
+/tmp/pyt/test_tiny.py:22</error></testcase></testsuite></testsuites>

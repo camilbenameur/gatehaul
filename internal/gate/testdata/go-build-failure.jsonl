@@ -1,0 +1,6 @@
+{"ImportPath":"example.com/tiny [example.com/tiny.test]","Action":"build-output","Output":"# example.com/tiny [example.com/tiny.test]\n"}
+{"ImportPath":"example.com/tiny [example.com/tiny.test]","Action":"build-output","Output":"./tiny.go:3:41: syntax error: unexpected }, expected expression\n"}
+{"ImportPath":"example.com/tiny [example.com/tiny.test]","Action":"build-fail"}
+{"Time":"2026-11-18T01:04:05.66029436+01:00","Action":"start","Package":"example.com/tiny"}
+{"Time":"2026-11-18T01:04:05.660405687+01:00","Action":"output","Package":"example.com/tiny","Output":"FAIL\texample.com/tiny [build failed]\n","OutputType":"frame"}
+{"Time":"2026-11-18T01:04:05.660419698+01:00","Action":"fail","Package":"example.com/tiny","Elapsed":0,"FailedBuild":"example.com/tiny [example.com/tiny.test]"}

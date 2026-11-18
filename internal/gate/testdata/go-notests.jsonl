@@ -1,0 +1,3 @@
+{"Time":"2026-11-18T01:04:05.35625486+01:00","Action":"start","Package":"example.com/tiny"}
+{"Time":"2026-11-18T01:04:05.356559726+01:00","Action":"output","Package":"example.com/tiny","Output":"?   \texample.com/tiny\t[no test files]\n"}
+{"Time":"2026-11-18T01:04:05.356595059+01:00","Action":"skip","Package":"example.com/tiny","Elapsed":0}
