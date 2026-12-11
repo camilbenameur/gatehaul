@@ -2,13 +2,11 @@ package ctl
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -112,7 +110,7 @@ func TestEndToEndCancelARunningJobKillsItsProcess(t *testing.T) {
 	if code != out.ExitOK || rep.ID != id || rep.State != "cancelled" || !rep.Cancelled || rep.Stage != "command" || rep.Reason == "" || rep.Next != "" {
 		t.Fatalf("cancel running: exit %d, report %+v", code, rep)
 	}
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+	if alive, err := processAlive(pid); alive {
 		t.Fatalf("process %d is still alive after cancel (kill -0: %v)", pid, err)
 	}
 
