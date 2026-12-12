@@ -1,0 +1,88 @@
+# Release configuration (GoReleaser, open-source edition, configuration
+# format 2). One file builds the same things in two situations:
+#
+#   - on every pull request, CI runs "goreleaser release --snapshot": the
+#     same build, nothing signed, nothing published;
+#   - on a version tag, .github/workflows/release.yml runs the real release:
+#     the checksum file signed, one SBOM per binary, a provenance
+#     attestation, a draft release.
+#
+# Asset names are a public interface: skills/gatehaul/scripts/install.sh and
+# users download "gatehaul_<tag>_<os>_<arch>[.exe]" and "SHA256SUMS". They do
+# not change.
+version: 2
+
+project_name: gatehaul
+
+# Timestamps come from the commit, never from the clock, so that two builds
+# of one commit can be compared byte for byte.
+metadata:
+  mod_timestamp: "{{ .CommitTimestamp }}"
+
+builds:
+  - id: gatehaul
+    main: ./cmd/gatehaul
+    binary: gatehaul
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    # main.version carries the tag with its "v" ("v0.1.0-alpha.5"), as the
+    # releases made before GoReleaser did.
+    ldflags:
+      - -s -w -X main.version={{ .Tag }}
+
+# format "binary" uploads the bare executable, named like the file that was
+# always on the release page (".exe" is added on Windows).
+archives:
+  - id: binaries
+    formats:
+      - binary
+    name_template: "gatehaul_{{ .Tag }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+# One SBOM (SPDX, JSON) per binary, written by syft. They are listed in the
+# checksum file, so the signature and the attestation below cover them.
+sboms:
+  - id: binaries
+    artifacts: binary
+    documents:
+      - "{{ .ArtifactName }}.sbom.json"
+
+# The checksum file is signed with the identity of the release workflow
+# (keyless, cosign 3): certificate and signature in one bundle,
+# SHA256SUMS.sigstore.json.
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - --yes
+
+snapshot:
+  version_template: "{{ .Version }}-SNAPSHOT-{{ .ShortCommit }}"
+
+# The notes of a release are the commit subjects since the previous tag.
+changelog:
+  use: github
+  sort: asc
+
+# The workflow leaves a draft. Publishing it is a person's decision.
+release:
+  draft: true
+  prerelease: auto

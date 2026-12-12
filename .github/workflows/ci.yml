@@ -47,6 +47,43 @@ jobs:
           ./dist/gatehaul version
           ./dist/gatehaul help > /dev/null
 
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: fuzz the patch validator for 30 seconds
+        run: go test -run='^$' -fuzz=FuzzValidatePatch -fuzztime=30s ./internal/patch
+
+  release-dry-run:
+    name: release dry run (snapshot)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          syft-version: v1.57.2
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.2
+          # Nothing is signed or published: cosign needs the release identity.
+          args: release --snapshot --clean --skip=sign
+      - name: the asset names and the checksum file are the ones install.sh expects
+        run: .github/scripts/collect-release-assets.sh dist "$RUNNER_TEMP/assets"
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -64,4 +101,4 @@ jobs:
           version: v2.15.0
       - name: shellcheck
         # shellcheck is preinstalled on the ubuntu runner image.
-        run: shellcheck --version && shellcheck --shell=bash --severity=style internal/runner/runner.sh skills/gatehaul/scripts/install.sh
+        run: shellcheck --version && shellcheck --shell=bash --severity=style internal/runner/runner.sh skills/gatehaul/scripts/install.sh .github/scripts/collect-release-assets.sh

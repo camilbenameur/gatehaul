@@ -1,0 +1,29 @@
+name: govulncheck
+
+# Known vulnerabilities in the code gatehaul calls, checked every week and on
+# every change to the dependencies, because a new advisory can appear without
+# any commit here.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  pull_request:
+    paths: ["go.mod", "go.sum", ".github/workflows/govulncheck.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

@@ -133,9 +133,13 @@ gatehaul down                    # stops the codespaces that run nothing
 | 🔜 | A Claude Code `Stop` hook that refuses to end a turn without a green gate on `HEAD` | next |
 | ✅ | Claude Code plugin and skill, with a checksum-verified installer | done |
 | ✅ | Pre-release binaries for Linux, macOS and Windows, with `SHA256SUMS` | done |
-| 🔜 | Signed releases | next |
+| 🔜 | Signed releases: `SHA256SUMS` signed with cosign (keyless), SBOMs and build provenance attestations, from the first release made by the new workflow | next |
 
 Exit codes: `0` ok, `1` the command failed, `2` usage, `3` still running, `4` false green, `5` environment, `6` patch refused.
+
+## Security
+
+[docs/threat-model.md](docs/threat-model.md) lists what gatehaul protects, against whom (the code of the job and the content of the repository) and what it does not claim. Logs and patches that come back from a codespace are untrusted data. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Limits
 
