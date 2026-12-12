@@ -92,12 +92,12 @@ jobs:
 
       - name: Verify the result with the commands a user is given
         if: github.event_name == 'push'
-        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          sha256sum --check SHA256SUMS
+          .github/scripts/collect-release-assets.sh dist "$RUNNER_TEMP/assets"
+          cd "$RUNNER_TEMP/assets"
           cosign verify-blob \
             --bundle SHA256SUMS.sigstore.json \
             --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \

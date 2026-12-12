@@ -81,17 +81,8 @@ jobs:
           version: v2.20.2
           # Nothing is signed or published: cosign needs the release identity.
           args: release --snapshot --clean --skip=sign
-      - name: the asset names are the ones install.sh downloads
-        run: |
-          set -eu
-          cd dist
-          for t in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64.exe windows_arm64.exe; do
-            f=$(ls gatehaul_*_"$t" 2>/dev/null | head -n1 || true)
-            [ -n "$f" ] || { echo "::error::no binary for $t"; ls; exit 1; }
-            grep -q " ${f}\$" SHA256SUMS || { echo "::error::$f is not in SHA256SUMS"; exit 1; }
-          done
-          test "$(ls gatehaul_*_* | grep -vc '\.sbom\.json$')" -eq 6
-          cat SHA256SUMS
+      - name: the asset names and the checksum file are the ones install.sh expects
+        run: .github/scripts/collect-release-assets.sh dist "$RUNNER_TEMP/assets"
 
   lint:
     runs-on: ubuntu-latest
@@ -110,4 +101,4 @@ jobs:
           version: v2.15.0
       - name: shellcheck
         # shellcheck is preinstalled on the ubuntu runner image.
-        run: shellcheck --version && shellcheck --shell=bash --severity=style internal/runner/runner.sh skills/gatehaul/scripts/install.sh
+        run: shellcheck --version && shellcheck --shell=bash --severity=style internal/runner/runner.sh skills/gatehaul/scripts/install.sh .github/scripts/collect-release-assets.sh
