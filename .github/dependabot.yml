@@ -1,0 +1,23 @@
+# Dependency updates, proposed as pull requests once a week.
+#
+# A new version is proposed only seven days after it was published: a release
+# that is withdrawn, or found to be malicious, in its first days never reaches
+# a pull request here. The workflows pin every action to a commit with the
+# version in a comment beside it; Dependabot moves both.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5

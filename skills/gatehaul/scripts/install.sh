@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Installs the gatehaul CLI from a GitHub release, after checking it against the
-# release's SHA256SUMS. Needs gh (logged in) and sha256sum or shasum.
+# Installs the gatehaul CLI from a GitHub release. The file is checked against
+# the release's SHA256SUMS, and its build provenance is verified with
+# "gh attestation verify" when this gh can (releases made before attestations
+# existed have none: the checksum is then the only check, and the script says
+# so). Needs gh (logged in) and sha256sum or shasum.
 #
 #   install.sh             the newest release, pre-releases included
 #   install.sh v0.1.0      a given release
 #
 # GATEHAUL_BIN_DIR sets where it goes (default: ~/.local/bin).
+# GATEHAUL_REQUIRE_ATTESTATION=1 refuses a file whose provenance cannot be
+# verified, instead of falling back to the checksum alone.
 set -euo pipefail
 
 REPO=camilbenameur/gatehaul
@@ -59,13 +64,28 @@ else
 fi
 [ "$got" = "$want" ] || fail "checksum mismatch for $asset (got $got, want $want)" "do not use this file; report it at https://github.com/$REPO/issues"
 
+# Provenance: was this file built from this repository by its release workflow?
+provenance="not verified (checksum only)"
+if gh attestation verify --help >/dev/null 2>&1; then
+  if gh attestation verify "$tmp/$asset" --repo "$REPO" >"$tmp/attestation.log" 2>&1; then
+    provenance="verified (gh attestation verify)"
+  elif [ "${GATEHAUL_REQUIRE_ATTESTATION:-}" = 1 ]; then
+    cat "$tmp/attestation.log" >&2
+    fail "the provenance of $asset could not be verified" "use a release that has attestations, or unset GATEHAUL_REQUIRE_ATTESTATION to rely on the checksum"
+  else
+    printf 'note: no verifiable provenance attestation for %s (releases before v0.1.0-alpha.5 have none); relying on the checksum\n' "$tag" >&2
+  fi
+elif [ "${GATEHAUL_REQUIRE_ATTESTATION:-}" = 1 ]; then
+  fail "this gh has no 'attestation' command" "update gh: https://cli.github.com"
+fi
+
 mkdir -p "$BIN_DIR"
 dest="$BIN_DIR/gatehaul$ext"
 cp "$tmp/$asset" "$dest.tmp"
 chmod +x "$dest.tmp"
 mv -f "$dest.tmp" "$dest"
 
-printf 'installed %s (%s, sha256 %s) to %s\n' "$tag" "$os/$arch" "$got" "$dest"
+printf 'installed %s (%s, sha256 %s, provenance %s) to %s\n' "$tag" "$os/$arch" "$got" "$provenance" "$dest"
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) printf 'note: %s is not on PATH; call %s directly, or add the directory to PATH\n' "$BIN_DIR" "$dest" ;;
