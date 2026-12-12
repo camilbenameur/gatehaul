@@ -12,7 +12,7 @@ out=${2:?usage: collect-release-assets.sh <dist> <out>}
 dist=$(cd "$dist" && pwd)
 mkdir -p "$out"
 
-jq -r '.[] | select(.type == "UploadableBinary" or .type == "SBOM" or .type == "Checksum" or .type == "Signature") | [.name, .path] | @tsv' \
+jq -r '.[] | select((.type == "Binary" and (.name | startswith("gatehaul_"))) or .type == "SBOM" or .type == "Checksum" or .type == "Signature") | [.name, .path] | @tsv' \
   "$dist/artifacts.json" |
   while IFS=$'\t' read -r name path; do
     cp "$path" "$out/$name"
