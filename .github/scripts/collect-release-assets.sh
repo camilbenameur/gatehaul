@@ -9,6 +9,7 @@ set -euo pipefail
 
 dist=${1:?usage: collect-release-assets.sh <dist> <out>}
 out=${2:?usage: collect-release-assets.sh <dist> <out>}
+dist=$(cd "$dist" && pwd)
 mkdir -p "$out"
 
 jq -r '.[] | select(.type == "UploadableBinary" or .type == "SBOM" or .type == "Checksum" or .type == "Signature") | [.name, .path] | @tsv' \
