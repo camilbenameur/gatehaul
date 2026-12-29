@@ -93,7 +93,9 @@ func TestSkillFrontmatter(t *testing.T) {
 	}
 
 	// These run without a permission prompt. The commands that create or delete
-	// a codespace, write to the working tree or approve a gate must ask.
+	// a codespace, start or retry a patch (gen, apply) or approve a gate must
+	// ask. wait writes to the working tree too, since it applies the patch of a
+	// gen that has finished, but it never widens what that gen was allowed.
 	var allowed []string
 	for _, cmd := range []string{"doctor", "version", "run", "wait", "log", "status", "queue", "cancel"} {
 		allowed = append(allowed, "Bash(gatehaul "+cmd+" *)")
