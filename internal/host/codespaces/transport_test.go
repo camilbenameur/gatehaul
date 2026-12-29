@@ -46,6 +46,7 @@ func TestPermanentFailuresAreNotRetriedAndKeepTheirFix(t *testing.T) {
 		{"gh missing", exec.ErrNotFound, "", out.CodeGHMissing},
 		{"not logged in", errors.New("exit status 1"), "To get started with GitHub CLI, please run:  gh auth login", out.CodeNotLoggedIn},
 		{"scope", errors.New("exit status 1"), "HTTP 403: Resource not accessible; needs the codespace scope", out.CodeScopeMissing},
+		{"rate limit", errors.New("exit status 1"), "getting full codespace details: HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/user/codespaces/cs-1?internal=true&refresh=true)", out.CodeRateLimited},
 		{"deleted codespace", errors.New("exit status 1"), "error getting codespace: codespace not found", out.CodeHostGone},
 		{"waking", errors.New("exit status 255"), "ssh: connect to host: Connection refused", ""},
 		{"nothing to say", errors.New("exit status 1"), "", ""},

@@ -47,8 +47,9 @@ type transport struct {
 // is not an error, because the runner reports its outcome inside stdout. It is
 // one when nothing reached stdout (gh itself failed, such as an unreachable
 // codespace) or when ssh exited with 255 (its own failure code), so that the
-// message carries the end of stderr. A failure that waiting cannot cure (gh
-// missing, an expired login, a deleted codespace) is marked Permanent.
+// message carries the end of stderr. A failure that a retry within minutes
+// cannot cure (gh missing, an expired login, a rate limit, a deleted
+// codespace) is marked Permanent.
 func (t *transport) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
 	select {
 	case t.sem <- struct{}{}:
@@ -102,7 +103,7 @@ func (t *transport) permanent(err error, stderr string) *out.Error {
 	}
 	code, fix := ghx.Classify(ghHost, stderr)
 	switch code {
-	case out.CodeGHTooOld, out.CodeScopeMissing, out.CodeNotLoggedIn:
+	case out.CodeGHTooOld, out.CodeRateLimited, out.CodeScopeMissing, out.CodeNotLoggedIn:
 		return &out.Error{Code: code, Message: "gh codespace ssh: " + firstLine(stderr), Fix: fix, Exit: out.ExitInfra}
 	}
 	s := strings.ToLower(stderr)
