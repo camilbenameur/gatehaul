@@ -108,6 +108,19 @@ func TestSkillFrontmatter(t *testing.T) {
 	}
 }
 
+// TestSkillKeepsBuildsFromSource: "go build" in a checkout records a
+// pseudo-version, v0.0.0-<date>-<commit> in a clone without tags. Read as a
+// release it is older than any other, and the installer would replace it.
+func TestSkillKeepsBuildsFromSource(t *testing.T) {
+	pseudo := regexp.MustCompile("`v0\\.0\\.0-[0-9]{14}-[0-9a-f]{12}`")
+	stated := slices.ContainsFunc(strings.Split(string(readRepoFile(t, "skills/gatehaul/SKILL.md")), "\n"), func(line string) bool {
+		return strings.Contains(line, "Run `gatehaul version`") && strings.Contains(line, "`dev`") && strings.Contains(line, "`+dirty`") && pseudo.MatchString(line)
+	})
+	if !stated {
+		t.Error("the version step of SKILL.md does not say what a build from source prints: dev, a pseudo-version or +dirty")
+	}
+}
+
 // TestIdleShutdownIsStated: a job outlives the agent only until GitHub stops an
 // idle codespace, and the reader must learn it where the promise is made.
 func TestIdleShutdownIsStated(t *testing.T) {
