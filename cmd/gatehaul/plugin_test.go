@@ -50,6 +50,13 @@ func TestPluginManifests(t *testing.T) {
 	if market.Name != "gatehaul" || len(market.Plugins) != 1 || market.Plugins[0].Name != "gatehaul" || market.Plugins[0].Source != "./" {
 		t.Errorf("marketplace.json must list the plugin at the repository root: %+v", market)
 	}
+
+	// The skill teaches the commands of the CLI released with it, so it must
+	// send a user whose CLI is older to the installer.
+	need := "needs gatehaul v" + plugin.Version + " or later"
+	if !strings.Contains(string(readRepoFile(t, "skills/gatehaul/SKILL.md")), need) {
+		t.Errorf("SKILL.md does not say %q, the version of plugin.json", need)
+	}
 }
 
 func TestSkillFrontmatter(t *testing.T) {

@@ -26,7 +26,7 @@ In Claude Code:
 
 (On Claude Code 2.1.275 or later, one step: `/plugin install gatehaul --marketplace camilbenameur/gatehaul`.)
 
-Then ask Claude to "run the tests in a codespace". The first time, the skill installs the CLI from the latest release, after checking it against the release's `SHA256SUMS` and its build provenance, and runs `gatehaul doctor`. You need `gh` logged in with the `codespace` scope:
+Then ask Claude to "run the tests in a codespace". The first time, or when the installed CLI is older than the skill needs, the skill installs the CLI from the latest release, after checking it against the release's `SHA256SUMS` and its build provenance, and runs `gatehaul doctor`. You need `gh` logged in with the `codespace` scope:
 
 ```bash
 gh auth refresh -h github.com -s codespace
