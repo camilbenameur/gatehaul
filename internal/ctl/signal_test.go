@@ -33,7 +33,7 @@ func TestSignalStatusesAreExplained(t *testing.T) {
 	for _, c := range cases {
 		r := failedWith(c.code, "the command exited with status "+strconv.Itoa(c.code))
 		var b strings.Builder
-		writeJobText(&b, r, "gatehaul")
+		writeJobText(&b, r, Self{Prefix: "gatehaul"})
 		line := ""
 		for l := range strings.SplitSeq(b.String(), "\n") {
 			if strings.HasPrefix(l, "# kind=") {
@@ -45,7 +45,7 @@ func TestSignalStatusesAreExplained(t *testing.T) {
 				t.Errorf("exit %d: reason line %q lacks %q", c.code, line, w)
 			}
 		}
-		if got := r.jobReport("gatehaul").Reason; got != r.reason() || !strings.Contains(got, c.want[0]) {
+		if got := r.jobReport(Self{Prefix: "gatehaul"}).Reason; got != r.reason() || !strings.Contains(got, c.want[0]) {
 			t.Errorf("exit %d: JSON reason %q", c.code, got)
 		}
 	}

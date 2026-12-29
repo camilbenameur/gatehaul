@@ -54,7 +54,7 @@ func guardedCommand(dir, sha, cmd string) string {
 // rerun is the command that runs job d again, as the user would type it, with
 // self naming gatehaul (Config.Self). It holds what changes the result: the
 // ref, never the commit, whose branch key would be another one.
-func rerun(self string, d job.Dispatch) string {
+func rerun(self Self, d job.Dispatch) string {
 	verb := d.Kind
 	if d.Gate != nil {
 		verb = "gate"

@@ -372,7 +372,7 @@ func (c *Controller) gateLog(ctx context.Context, d job.Dispatch) ([]byte, *out.
 		since = chunk.Cursor
 	}
 	return nil, &out.Error{Code: out.CodeRunnerError, Message: "the log of " + d.ID + " could not be read to its end",
-		Fix: "gatehaul log " + d.ID + " --tail 100, then run the gate again: " + rerun(c.Self, d), Exit: out.ExitInfra}
+		Fix: c.command("log", d.ID, "--tail", "100") + ", then run the gate again: " + rerun(c.Self, d), Exit: out.ExitInfra}
 }
 
 // writeVerdictText prints the gate's line under the first line of a job.

@@ -250,7 +250,7 @@ func (c *Controller) patchLocked(ctx context.Context, r *jobResult, expected str
 
 	top, err := (detect.Git{Runner: c.Runner, Dir: c.Dir}).TopLevel(ctx)
 	if err != nil {
-		e := asError(err, out.CodeNotGitRepo, "run gatehaul from inside the repository, then: "+c.command("apply", id))
+		e := asError(err, out.CodeNotGitRepo, "run gatehaul from inside the repository, then: "+commandLine(c.Self.elsewhere(), "apply", id))
 		e.ID = id
 		return &patchOutcome{sha: expected, err: e}
 	}
@@ -329,7 +329,7 @@ func (c *Controller) writePatch(ctx context.Context, r *jobResult, p *patchOutco
 
 // conflictFix says what to do about a patch that does not fit. It blames a file
 // in the way only when git says so.
-func conflictFix(self string, d job.Dispatch, ae *patch.ApplyError) string {
+func conflictFix(self Self, d job.Dispatch, ae *patch.ApplyError) string {
 	if strings.Contains(ae.Detail, "already exists in working directory") {
 		return "a file that the patch adds already exists: move or delete it, then " + commandLine(self, "apply", d.ID)
 	}
@@ -355,13 +355,13 @@ func sameDir(a, b string) bool {
 
 // checkTree refuses a patch that would be written to another work tree than
 // the one the job was dispatched from.
-func checkTree(self string, d job.Dispatch, top string) *out.Error {
+func checkTree(self Self, d job.Dispatch, top string) *out.Error {
 	if d.Top == "" || sameDir(d.Top, top) {
 		return nil
 	}
 	return refusal(out.CodeWrongRepo, d.ID,
 		fmt.Sprintf("job %s was dispatched from the work tree %s, not from %s, so its patch was not applied", d.ID, d.Top, top),
-		"run the command from that work tree: "+commandLine(self, "apply", d.ID))
+		"run the command from that work tree: "+commandLine(self.elsewhere(), "apply", d.ID))
 }
 
 // checkBase refuses a patch whose base is not the work tree's: HEAD must be the

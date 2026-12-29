@@ -58,8 +58,7 @@ const (
 // backend's transport). Entropy feeds job ids (default crypto/rand). Stdin
 // answers the y/N prompt of "up" when IsTerminal says a person is there
 // (default: nobody). Dir is a directory inside the repository (default ".")
-// and Repo is owner/repo. Self is how the commands gatehaul prints name it
-// (default "gatehaul"; see detect.DetectSelf).
+// and Repo is owner/repo. Self is how the commands gatehaul prints call it.
 type Config struct {
 	Runner     ghx.Runner
 	Clock      clock.Clock
@@ -73,7 +72,17 @@ type Config struct {
 	IsTerminal func() bool
 	Dir        string
 	Repo       string
-	Self       string
+	Self       Self
+}
+
+// Self is how the commands that gatehaul prints call it, so that they can be
+// run as written, from the same directory: Prefix names the binary (default
+// "gatehaul"; see detect.DetectSelf), Dir and Repo are the -C and --repo of the
+// call, empty when they were not given.
+type Self struct {
+	Prefix string
+	Dir    string
+	Repo   string
 }
 
 // Controller runs the commands.
@@ -107,8 +116,8 @@ func New(cfg Config) *Controller {
 	if cfg.Dir == "" {
 		cfg.Dir = "."
 	}
-	if cfg.Self == "" {
-		cfg.Self = "gatehaul"
+	if cfg.Self.Prefix == "" {
+		cfg.Self.Prefix = "gatehaul"
 	}
 	if cfg.API == nil {
 		backend, clk := cfg.Backend, cfg.Clock
@@ -151,14 +160,29 @@ func DetectRepo(ctx context.Context, r ghx.Runner, dir, flagValue, ghHost string
 var repoRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 // commandLine is a gatehaul command as the user can run it: self (how
-// gatehaul names itself, Config.Self), then args.
-func commandLine(self string, args ...string) string {
-	return strings.Join(append([]string{self}, args...), " ")
+// gatehaul names itself, Config.Self), the verb with the -C and --repo of the
+// call, then args.
+func commandLine(self Self, verb string, args ...string) string {
+	words := []string{self.Prefix, verb}
+	if self.Dir != "" {
+		words = append(words, "-C", shellQuote(self.Dir))
+	}
+	if self.Repo != "" {
+		words = append(words, "--repo", shellQuote(self.Repo))
+	}
+	return strings.Join(append(words, args...), " ")
+}
+
+// elsewhere is s for a command to run from another directory than the one that
+// -C named.
+func (s Self) elsewhere() Self {
+	s.Dir = ""
+	return s
 }
 
 // command is commandLine with the controller's own prefix.
-func (c *Controller) command(args ...string) string {
-	return commandLine(c.Self, args...)
+func (c *Controller) command(verb string, args ...string) string {
+	return commandLine(c.Self, verb, args...)
 }
 
 // CommandString turns the arguments after "--" into the command the host runs:

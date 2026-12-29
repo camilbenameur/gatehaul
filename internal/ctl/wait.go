@@ -407,7 +407,7 @@ func (r *jobResult) exit() int {
 }
 
 // next is the command left to run for r, with self naming gatehaul, or "".
-func (r *jobResult) next(self string) string {
+func (r *jobResult) next(self Self) string {
 	switch {
 	case !r.done:
 		return commandLine(self, "wait", r.d.ID)
@@ -431,7 +431,7 @@ func (r *jobResult) tail() string {
 	return string(b)
 }
 
-func (r *jobResult) jobReport(self string) JobReport {
+func (r *jobResult) jobReport(self Self) JobReport {
 	jr := JobReport{
 		ID: r.d.ID, State: string(r.state), Exit: r.exit(), Code: string(r.code),
 		FailureKind: r.status.FailureKind, Stage: r.status.Stage, Reason: r.reason(),
@@ -483,7 +483,7 @@ func (c *Controller) report(rs []*jobResult, any, asJSON bool) int {
 	return code
 }
 
-func writeJobText(w io.Writer, r *jobResult, self string) {
+func writeJobText(w io.Writer, r *jobResult, self Self) {
 	fmt.Fprintf(w, "job=%s state=%s exit=%d\n", r.d.ID, r.state, r.exit())
 	writePatchText(w, r)
 	writeVerdictText(w, r)

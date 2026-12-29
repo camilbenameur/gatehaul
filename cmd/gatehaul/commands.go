@@ -88,10 +88,17 @@ func newController(ctx context.Context, c common, stdout, stderr io.Writer) (*ct
 	}
 	b := codespaces.New(r, repo)
 	b.GHHost = ghHost
+	named := detect.DetectSelf(detect.Invocation{})
+	self := ctl.Self{Prefix: named.Prefix, Dir: *c.dir, Repo: *c.repo}
+	if named.Source == detect.SelfFromEnv {
+		// A wrapper has its own way of taking arguments, and may set these
+		// options itself: nothing is added to what $GATEHAUL_NEXT says.
+		self = ctl.Self{Prefix: named.Prefix}
+	}
 	return ctl.New(ctl.Config{
 		Runner: r, Clock: clock.Real{}, Backend: b, Cache: job.NewCache(cacheDir),
 		Stdout: stdout, Stderr: stderr, Stdin: os.Stdin, IsTerminal: stdinIsTerminal,
-		Dir: *c.dir, Repo: repo, Self: detect.DetectSelf(detect.Invocation{}).Prefix,
+		Dir: *c.dir, Repo: repo, Self: self,
 	}), 0
 }
 

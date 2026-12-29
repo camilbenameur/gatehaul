@@ -137,7 +137,7 @@ func (c *Controller) Status(ctx context.Context, o StatusOptions) int {
 		rep.Hosts = append(rep.Hosts, hs)
 	}
 	if len(mine) > 0 {
-		rep.Next = c.command(append([]string{"wait"}, mine...)...)
+		rep.Next = c.command("wait", mine...)
 	}
 	if o.JSON {
 		if err := out.WriteJSON(c.Stdout, rep); err != nil {
