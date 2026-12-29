@@ -353,6 +353,7 @@ func parseReply(out []byte) reply {
 func (c *Client) call(ctx context.Context, sub string, fields []field, bundle func() (io.ReadCloser, int64, error), extra int, out any) error {
 	start := c.clock.Now()
 	backoff := firstBackoff
+	var previous error // why the attempt before this one failed
 	for {
 		att, err := c.attempt(ctx, sub, fields, bundle, extra)
 		if err != nil {
@@ -395,8 +396,12 @@ func (c *Client) call(ctx context.Context, sub string, fields []field, bundle fu
 			cause = fmt.Errorf("the connection ended without output%s", noiseTail(raw.buf.Bytes()))
 		}
 		if cerr := ctx.Err(); cerr != nil {
+			if previous != nil && errors.Is(cause, cerr) {
+				cause = previous // this attempt was cut short and has no cause of its own
+			}
 			return fmt.Errorf("runner %s: %w: %w", sub, cerr, cause)
 		}
+		previous = cause
 		if c.clock.Now().Sub(start) >= c.StartRetry {
 			return fmt.Errorf("runner %s: %w: %w", sub, ErrNotStarted, cause)
 		}

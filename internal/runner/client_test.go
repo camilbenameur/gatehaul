@@ -316,6 +316,26 @@ func TestCancelledContextStopsRetrying(t *testing.T) {
 	}
 }
 
+func TestAnAttemptCutShortKeepsTheCauseOfTheOneBefore(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	refused := errors.New("no SSH server")
+	s := &scripted{fn: func(call int, _ io.Writer) error {
+		if call == 1 {
+			return &host.ExecError{Op: "gh codespace ssh", Err: refused}
+		}
+		cancel()
+		return &host.ExecError{Op: "gh codespace ssh", Err: ctx.Err()}
+	}}
+	c, _ := newTestClient(s)
+	_, err := c.Probe(ctx)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, refused) {
+		t.Fatalf("error = %v, want the end of the context and the cause of the first attempt", err)
+	}
+	if len(s.stdins) != 2 {
+		t.Errorf("%d connections, want 2", len(s.stdins))
+	}
+}
+
 func TestSubmitSendsPreambleScriptHeaderAndBundle(t *testing.T) {
 	opened := 0
 	req := runner.SubmitRequest{

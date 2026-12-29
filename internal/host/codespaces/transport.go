@@ -72,13 +72,6 @@ func (t *transport) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer)
 	if err == nil {
 		return nil
 	}
-	execErr := func(e error) error {
-		ee := &host.ExecError{Op: "gh codespace ssh", StderrTail: tail.String(), Err: e}
-		if oe := t.permanent(err, tail.String()); oe != nil && written.Load() == 0 {
-			ee.Err, ee.Permanent = oe, true
-		}
-		return ee
-	}
 	if ctx.Err() != nil {
 		return &host.ExecError{Op: "gh codespace ssh", StderrTail: tail.String(), Err: ctx.Err()}
 	}
@@ -86,7 +79,28 @@ func (t *transport) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer)
 	if errors.As(err, &exitErr) && exitErr.ExitCode() != 255 && written.Load() > 0 {
 		return nil
 	}
-	return execErr(err)
+	return t.execError(err, tail.String(), written.Load() == 0)
+}
+
+// execError describes a failed gh call. silent means that nothing reached
+// stdout, so that stderr is gh's own account of the failure.
+func (t *transport) execError(err error, stderr string, silent bool) *host.ExecError {
+	ee := &host.ExecError{Op: "gh codespace ssh", StderrTail: stderr, Err: err}
+	if !silent {
+		return ee
+	}
+	if oe := t.permanent(err, stderr); oe != nil {
+		ee.Err, ee.Permanent = oe, true
+	} else if line := lineWith(stderr, "failed to start ssh server"); line != "" {
+		// Not permanent: a codespace that is still waking may say so too. When
+		// the retries run out, this says more than "unreachable". The code stays
+		// host_unreachable: nobody has asked this host about its jobs.
+		ee.Err = &out.Error{Code: out.CodeHostUnreachable, Message: "no SSH server started on codespace " + t.name + ": " + line,
+			Fix: `if its image has no SSH server, add "features": {"ghcr.io/devcontainers/features/sshd:1": {}} to the devcontainer.json of the default branch ` +
+				"(Debian-based images; otherwise install one in the Dockerfile), then recreate the host: gh codespace delete -c " + t.name + ", then gatehaul up",
+			Exit: out.ExitInfra}
+	}
+	return ee
 }
 
 // permanent classifies a failed gh call. It returns an error that says what to
@@ -112,6 +126,16 @@ func (t *transport) permanent(err error, stderr string) *out.Error {
 			Fix: "gh codespace list, then gatehaul up to create the missing gatehaul-<n> host", Exit: out.ExitInfra}
 	}
 	return nil
+}
+
+// lineWith returns the first line of s that contains sub, given in lower case.
+func lineWith(s, sub string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(strings.ToLower(l), sub) {
+			return strings.TrimSpace(l)
+		}
+	}
+	return ""
 }
 
 func firstLine(s string) string {
