@@ -136,7 +136,10 @@ func (c *Controller) cancelOn(ctx context.Context, h host.Host, r *jobResult) *o
 	case ctx.Err() != nil:
 		return interrupted()
 	case remoteCode(err) == runner.ErrCodeUnknownJob:
-		return c.unknownJob(ctx, h, r)
+		if e := c.unknownJob(ctx, h, r); e != nil {
+			return e
+		}
+		return r.err
 	case isOutcomeUnknown(err), errors.Is(err, context.DeadlineExceeded):
 		return &out.Error{Code: out.CodeOutcomeUnknown, ID: r.d.ID,
 			Message: fmt.Sprintf("the answer of %s was lost: job %s may or may not be cancelled", h.DisplayName, r.d.ID),

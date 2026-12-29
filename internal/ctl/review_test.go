@@ -206,6 +206,81 @@ func TestWaitJobOfADeletedHostDoesNotFailTheOtherJobs(t *testing.T) {
 	}
 }
 
+func TestWaitGoesOnWhenOneHostCannotBeUsed(t *testing.T) {
+	a, b := mineID, "2-01JB0000000000000000000002"
+	failed := running(1)
+	failed.State, failed.RawState = host.Failed, "Failed"
+	for name, tc := range map[string]struct {
+		first host.Host
+		code  string
+	}{
+		"failed":      {failed, "host_state"},
+		"unreachable": {running(1), "host_unreachable"},
+	} {
+		for _, any := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s any=%v", name, any), func(t *testing.T) {
+				e := newEnv(t, tc.first, running(2))
+				seedHost(t, e, a, 1, "cs-1")
+				seedHost(t, e, b, 2, "cs-2")
+				d, err := e.cache.LoadDispatch(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.Kind = runner.KindGen
+				if err := e.cache.SaveDispatch(d); err != nil {
+					t.Fatal(err)
+				}
+				asked := 0
+				e.api.waitFn = func(r runner.WaitRequest) ([]runner.JobStatus, error) {
+					if r.IDs[0] == a {
+						asked++
+						return nil, fmt.Errorf("wait: %w", runner.ErrNotStarted)
+					}
+					e.clk.Advance(r.Slice)
+					state := "running"
+					if e.clk.Now().Sub(time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)) > 30*time.Second {
+						state = "succeeded"
+					}
+					return []runner.JobStatus{{Schema: 1, ID: b, State: state, HostID: "hid-1"}}, nil
+				}
+				code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{a, b}, Any: any, Block: 5 * time.Minute, JSON: true})
+				if code != out.ExitInfra {
+					t.Fatalf("exit %d, want 5; stderr %q", code, e.stderr.String())
+				}
+				var rep Report
+				decode(t, e.stdout, &rep)
+				if j := jobByID(t, rep, a); j.State != "queued" || j.Code != tc.code || j.Next != "gatehaul wait "+a {
+					t.Errorf("job of the host that cannot be used: %+v", j)
+				}
+				if j := jobByID(t, rep, b); j.State != "succeeded" || j.Patch == nil {
+					t.Errorf("job of the other host, whose patch must be handled: %+v", j)
+				}
+				var v struct{ Code, Fix string }
+				decode(t, e.stderr, &v)
+				if v.Code != tc.code || v.Fix == "" {
+					t.Errorf("error %+v", v)
+				}
+				if e.cache.IsTerminal(a) || asked > 1 {
+					t.Errorf("terminal %v, asked %d times", e.cache.IsTerminal(a), asked)
+				}
+			})
+		}
+	}
+}
+
+// Alone, the job has nothing to report: the error is the whole answer.
+func TestWaitForAJobOfAHostThatCannotBeUsed(t *testing.T) {
+	failed := running(1)
+	failed.State, failed.RawState = host.Failed, "Failed"
+	e := newEnv(t, failed)
+	seed(t, e, mineID, headSHA)
+	seed(t, e, otherID, headSHA)
+	code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{mineID, otherID}, Block: time.Minute})
+	if s := e.stderr.String(); code != out.ExitInfra || e.stdout.Len() != 0 || strings.Count(s, "error: ") != 1 || strings.Count(s, "Fix: ") != 1 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, e.stdout.String(), s)
+	}
+}
+
 func TestUnknownJobOnTheSameHostIsRecordedAsFinished(t *testing.T) {
 	e := newEnv(t, running(1))
 	id := "1-01JB0000000000000000000001"
@@ -244,8 +319,8 @@ func TestUnknownJobDoesNotLoseTheOtherJobsOfItsHost(t *testing.T) {
 	seed(t, e, mineID, headSHA)
 	seed(t, e, otherID, headSHA)
 	e.api.waitFn = refuseUnknown(mineID, "running")
-	if code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{mineID, otherID}, Block: time.Minute, JSON: true}); code != out.ExitInfra {
-		t.Fatalf("exit %d, want 5", code)
+	if code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{mineID, otherID}, Block: time.Minute, JSON: true}); code != out.ExitRunning {
+		t.Fatalf("exit %d, want 3: a job still runs", code)
 	}
 	if s := e.stderr.String(); !strings.Contains(s, "no_such_job") || !strings.Contains(s, mineID) || strings.Contains(s, otherID) {
 		t.Errorf("stderr %q", s)

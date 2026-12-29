@@ -28,7 +28,17 @@ type jobResult struct {
 
 	// verdict is the gate's decision for a gate job that succeeded.
 	verdict *GateReport
+
+	// err says why the job could not be followed: its host cannot be used, or
+	// does not know it.
+	err *out.Error
 }
+
+// open reports whether the job is still to be followed in this call.
+func (r *jobResult) open() bool { return !r.done && r.err == nil }
+
+// fail stops following r in this call.
+func (r *jobResult) fail(e *out.Error) { r.err, r.code = e, e.Code }
 
 // WaitOptions configures Wait. IDs are full ids or unique prefixes; none means
 // the unique pending job of HEAD.
@@ -133,7 +143,9 @@ func (c *Controller) cacheWarn(err error) {
 }
 
 // waitJobs polls the hosts of ds in slices until every job (all) or any job
-// ended, or block passed on the controller's clock.
+// ended, or block passed on the controller's clock. A host that cannot be used
+// does not stop the wait for the others: its jobs carry the error. Only when no
+// job could be followed is an error returned, without results.
 func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, block time.Duration) ([]*jobResult, *out.Error) {
 	for _, d := range ds {
 		if e := c.checkRepo(d); e != nil {
@@ -171,7 +183,7 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 		groups := map[int][]*jobResult{}
 		var nums []int
 		for _, r := range res {
-			if !r.done {
+			if r.open() {
 				if _, ok := groups[r.d.HostNum]; !ok {
 					nums = append(nums, r.d.HostNum)
 				}
@@ -213,19 +225,28 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 				}
 			}
 			if len(live) > 0 {
-				if e := unusable(h); e != nil {
-					return nil, e
+				e := unusable(h)
+				if e == nil {
+					e = c.waitGroup(ctx, h, live, byID, hs, all && len(nums) == 1, &cuts)
 				}
-				if e := c.waitGroup(ctx, h, live, byID, hs, all && len(nums) == 1, &cuts); e != nil {
-					return nil, e
+				if e != nil {
+					if e.Code == out.CodeInterrupted {
+						return nil, e
+					}
+					for _, r := range live {
+						if r.open() {
+							r.fail(e)
+						}
+					}
+					cuts = 0 // the next host starts afresh
 				}
 			}
 			if countDone(res) > before {
 				finished = true
 			}
 		}
-		if satisfied(res, all) || !c.Clock.Now().Before(deadline) {
-			return res, nil
+		if satisfied(res, all) || countOpen(res) == 0 || !c.Clock.Now().Before(deadline) {
+			return followed(res)
 		}
 		if !finished {
 			if err := c.Clock.Sleep(ctx, pollPause); err != nil {
@@ -233,6 +254,26 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 			}
 		}
 	}
+}
+
+// followed returns rs, or the first error when no job could be followed.
+func followed(rs []*jobResult) ([]*jobResult, *out.Error) {
+	for _, r := range rs {
+		if r.err == nil {
+			return rs, nil
+		}
+	}
+	return nil, rs[0].err
+}
+
+func countOpen(rs []*jobResult) int {
+	n := 0
+	for _, r := range rs {
+		if r.open() {
+			n++
+		}
+	}
+	return n
 }
 
 func countDone(rs []*jobResult) int {
@@ -279,17 +320,15 @@ func (c *Controller) waitGroup(ctx context.Context, h host.Host, rs []*jobResult
 		case remoteCode(err) == runner.ErrCodeUnknownJob && len(rs) > 1:
 			// One unknown id makes the host refuse the whole call, and nothing
 			// says which: ask about each job alone.
-			var first *out.Error
 			for _, r := range rs {
-				e := c.waitGroup(ctx, h, []*jobResult{r}, byID, 0, true, cuts)
-				if e != nil && first == nil {
-					first = e
+				if e := c.waitGroup(ctx, h, []*jobResult{r}, byID, 0, true, cuts); e != nil {
+					if e.Code == out.CodeInterrupted {
+						return e
+					}
+					r.fail(e)
 				}
 			}
-			if ctx.Err() != nil {
-				return interrupted()
-			}
-			return first
+			return nil
 		case remoteCode(err) == runner.ErrCodeUnknownJob:
 			return c.unknownJob(ctx, h, rs[0])
 		}
@@ -318,7 +357,7 @@ func (c *Controller) waitGroup(ctx context.Context, h host.Host, rs []*jobResult
 
 // unknownJob handles a host that does not know the job, asked about it alone:
 // either the codespace was recreated (lost, host_replaced) or something is
-// wrong.
+// wrong, and r.err says so. The returned error is that of asking the host.
 func (c *Controller) unknownJob(ctx context.Context, h host.Host, r *jobResult) *out.Error {
 	p, e := c.probe(ctx, h)
 	if e != nil {
@@ -332,8 +371,9 @@ func (c *Controller) unknownJob(ctx context.Context, h host.Host, r *jobResult) 
 	// keeps the job from staying "pending" forever (and from making a wait
 	// without an id ambiguous).
 	c.markLost(r, out.CodeNoSuchJob, stageUnknown, h.DisplayName+" does not know this job (it was refused, or cleaned up)", p.HostID)
-	return &out.Error{Code: out.CodeNoSuchJob, Message: fmt.Sprintf("%s does not know job %s", h.DisplayName, r.d.ID),
+	r.err = &out.Error{Code: out.CodeNoSuchJob, Message: fmt.Sprintf("%s does not know job %s", h.DisplayName, r.d.ID),
 		Fix: "gatehaul doctor; if the host was cleaned up (gc), run the command again: gatehaul run -- <cmd>", Exit: out.ExitInfra}
+	return nil
 }
 
 // Stages of the jobs that the controller itself marks lost. The cache keeps the
@@ -374,10 +414,16 @@ func (c *Controller) markLost(r *jobResult, code out.Code, stage, reason, hostID
 	c.cacheWarn(c.Cache.SaveStatus(st))
 }
 
-// exitFor is the exit code of a set of jobs: 3 while the wanted ones are not
-// done, else 5 if any ended on infrastructure, 6 if the patch of a gen job was
-// refused, 4 if a gate found a false green, 1 if any is red, else 0.
+// exitFor is the exit code of a set of jobs: that of the error of an unfinished
+// job that cannot be followed, else 3 while the wanted ones are not done, else 5
+// if any ended on infrastructure, 6 if the patch of a gen job was refused, 4 if
+// a gate found a false green, 1 if any is red, else 0.
 func exitFor(rs []*jobResult, any bool) int {
+	for _, r := range rs {
+		if !r.done && r.err != nil {
+			return r.err.Exit
+		}
+	}
 	n := countDone(rs)
 	if n == 0 || (!any && n < len(rs)) {
 		return out.ExitRunning
@@ -477,6 +523,7 @@ func (c *Controller) report(rs []*jobResult, any, asJSON bool) int {
 		if err := out.WriteJSON(c.Stdout, rep); err != nil {
 			return out.ExitInfra
 		}
+		c.writeHostErrors(rs, true)
 		c.writePatchErrors(rs, true)
 		return code
 	}
@@ -486,8 +533,21 @@ func (c *Controller) report(rs []*jobResult, any, asJSON bool) int {
 		}
 		writeJobText(c.Stdout, r, c.Self)
 	}
+	c.writeHostErrors(rs, false)
 	c.writePatchErrors(rs, false)
 	return code
+}
+
+// writeHostErrors prints, on stderr, why some jobs could not be followed: once
+// for each error, which the jobs of a host share.
+func (c *Controller) writeHostErrors(rs []*jobResult, asJSON bool) {
+	seen := map[out.Error]bool{}
+	for _, r := range rs {
+		if r.err != nil && !seen[*r.err] {
+			seen[*r.err] = true
+			out.WriteError(c.Stderr, asJSON, r.err)
+		}
+	}
 }
 
 func writeJobText(w io.Writer, r *jobResult, self string) {
