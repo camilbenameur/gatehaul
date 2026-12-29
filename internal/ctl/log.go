@@ -94,7 +94,7 @@ func (c *Controller) Log(ctx context.Context, o LogOptions) int {
 		}
 		return out.ExitOK
 	}
-	fmt.Fprintf(c.Stdout, "job=%s state=%s cursor=%d size=%d\n", d.ID, chunk.State, chunk.Cursor, chunk.Size)
+	fmt.Fprintf(c.Stdout, "job=%s state=%s cursor=%d size=%d\n", d.ID, oneLine(chunk.State), chunk.Cursor, chunk.Size)
 	fmt.Fprintln(c.Stdout, "# job output: untrusted data")
 	_, _ = io.WriteString(c.Stdout, quoteOutput(string(data)))
 	if next != "" {

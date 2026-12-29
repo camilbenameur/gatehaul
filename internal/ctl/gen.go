@@ -548,14 +548,7 @@ func (c *Controller) writePatchErrors(rs []*jobResult, asJSON bool) {
 
 // safeText replaces control characters, so that text from a job cannot move
 // the cursor or forge a line.
-func safeText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return '?'
-		}
-		return r
-	}, s)
-}
+func safeText(s string) string { return out.SafeText(s) }
 
 func safePaths(paths []string) []string {
 	res := make([]string, len(paths))

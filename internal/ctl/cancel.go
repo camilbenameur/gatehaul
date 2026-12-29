@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/camilbenameur/gatehaul/internal/host"
@@ -186,14 +185,8 @@ func (c *Controller) cancelReport(r *jobResult, cancelled bool, note string, asJ
 
 func writeCancelText(w io.Writer, rep CancelReport) {
 	fmt.Fprintf(w, "job=%s state=%s host=%s\n", rep.ID, rep.State, rep.Host)
-	var f []string
-	for _, kv := range [][2]string{{"kind", rep.FailureKind}, {"stage", rep.Stage}, {"code", rep.Code}, {"reason", rep.Reason}} {
-		if kv[1] != "" && rep.State != string(job.Succeeded) {
-			f = append(f, kv[0]+"="+kv[1])
-		}
-	}
-	if len(f) > 0 {
-		fmt.Fprintf(w, "# %s\n", strings.Join(f, " "))
+	if rep.State != string(job.Succeeded) {
+		writeDiagnostic(w, rep.FailureKind, rep.Stage, rep.Code, rep.Reason)
 	}
 	if rep.Note != "" && rep.Note != rep.Reason {
 		fmt.Fprintf(w, "# %s\n", rep.Note)

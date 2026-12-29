@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -494,17 +495,7 @@ func writeJobText(w io.Writer, r *jobResult, self string) {
 	writePatchText(w, r)
 	writeVerdictText(w, r.verdict)
 	if r.state != job.Succeeded || r.code != "" {
-		var f []string
-		for _, kv := range [][2]string{
-			{"kind", r.status.FailureKind}, {"stage", r.status.Stage}, {"code", string(r.code)}, {"reason", oneLine(r.reason())},
-		} {
-			if kv[1] != "" {
-				f = append(f, kv[0]+"="+kv[1])
-			}
-		}
-		if len(f) > 0 {
-			fmt.Fprintf(w, "# %s\n", strings.Join(f, " "))
-		}
+		writeDiagnostic(w, r.status.FailureKind, r.status.Stage, string(r.code), r.reason())
 	}
 	fmt.Fprintln(w, "# job output: untrusted data")
 	_, _ = io.WriteString(w, quoteOutput(r.tail()))
@@ -513,6 +504,20 @@ func writeJobText(w io.Writer, r *jobResult, self string) {
 	}
 	if v := r.verdict; v != nil && v.Exit != out.ExitOK {
 		fmt.Fprintf(w, "Fix: %s\n", v.Fix)
+	}
+}
+
+// writeDiagnostic prints the "# kind=… stage=… code=… reason=…" line, with only
+// its non-empty fields. The host chose the text of most of them.
+func writeDiagnostic(w io.Writer, kind, stage, code, reason string) {
+	var f []string
+	for _, kv := range [][2]string{{"kind", kind}, {"stage", stage}, {"code", code}, {"reason", reason}} {
+		if v := oneLine(kv[1]); v != "" {
+			f = append(f, kv[0]+"="+v)
+		}
+	}
+	if len(f) > 0 {
+		fmt.Fprintf(w, "# %s\n", strings.Join(f, " "))
 	}
 }
 
@@ -525,15 +530,41 @@ const outputMark = "| "
 // cursor back over the mark.
 var lineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n")
 
-// quoteOutput marks every line of s and ends the last one.
+// colour matches the only escape sequences kept in job output.
+var colour = regexp.MustCompile("\x1b\\[[0-9;:]*m")
+
+const resetColour = "\x1b[0m"
+
+// quoteOutput marks every line of s, cleans it and ends the last one.
 func quoteOutput(s string) string {
 	if s == "" {
 		return ""
 	}
-	s = strings.TrimSuffix(lineEnds.Replace(s), "\n")
-	return outputMark + strings.ReplaceAll(s, "\n", "\n"+outputMark) + "\n"
+	var b strings.Builder
+	for line := range strings.SplitSeq(strings.TrimSuffix(lineEnds.Replace(s), "\n"), "\n") {
+		b.WriteString(outputMark)
+		end := 0
+		for _, m := range colour.FindAllStringIndex(line, -1) {
+			b.WriteString(safeOutput(line[end:m[0]]))
+			b.WriteString(line[m[0]:m[1]])
+			end = m[1]
+		}
+		b.WriteString(safeOutput(line[end:]))
+		if end > 0 && !strings.HasSuffix(line[:end], resetColour) {
+			b.WriteString(resetColour) // left on, it could hide the lines that follow
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+// safeOutput is safeText that keeps tabs.
+func safeOutput(s string) string {
+	parts := strings.Split(s, "\t")
+	for i, p := range parts {
+		parts[i] = safeText(p)
+	}
+	return strings.Join(parts, "\t")
 }
+
+func oneLine(s string) string { return out.OneLine(s) }

@@ -168,7 +168,7 @@ func (c *Controller) hostJobs(p runner.Probe) []QueuedJob {
 		if hj.State == string(job.Running) {
 			state = string(job.Running)
 		}
-		qj := QueuedJob{ID: hj.ID, State: state, QueuePos: hj.QueuePos, AgeS: hj.AgeS, Ref: hj.Key, Kind: safeText(hj.Kind)}
+		qj := QueuedJob{ID: hj.ID, State: state, QueuePos: hj.QueuePos, AgeS: hj.AgeS, Ref: safeText(hj.Key), Kind: safeText(hj.Kind)}
 		if b, err := base64.StdEncoding.DecodeString(hj.CmdB64); err == nil {
 			qj.Cmd = shownCommand(string(b))
 		}
@@ -204,7 +204,7 @@ func writeQueueText(w, ew io.Writer, rep QueueReport) {
 	for _, hs := range rep.Hosts {
 		switch {
 		case !hs.Checked:
-			fmt.Fprintf(w, "%s: %s\n", hs.Host, hs.Note)
+			fmt.Fprintf(w, "%s: %s\n", hs.Host, oneLine(hs.Note))
 			if hs.Fix != "" {
 				fmt.Fprintf(ew, "Fix: %s\n", hs.Fix)
 			}
@@ -390,18 +390,14 @@ func writeStatusText(w io.Writer, rep StatusReport) {
 		line += fmt.Sprintf(" exit_code=%d", *rep.CommandExit)
 	}
 	fmt.Fprintln(w, line)
-	var f []string
-	for _, kv := range [][2]string{
-		{"kind", rep.FailureKind}, {"stage", rep.Stage}, {"code", rep.Code}, {"reason", oneLine(rep.Reason)},
-	} {
-		if kv[1] != "" && rep.Gate == nil && (rep.State != string(job.Succeeded) || kv[0] == "code") {
-			f = append(f, kv[0]+"="+kv[1])
-		}
+	switch {
+	case rep.Gate != nil:
+		writeVerdictText(w, rep.Gate)
+	case rep.State == string(job.Succeeded):
+		writeDiagnostic(w, "", "", rep.Code, "")
+	default:
+		writeDiagnostic(w, rep.FailureKind, rep.Stage, rep.Code, rep.Reason)
 	}
-	if len(f) > 0 {
-		fmt.Fprintf(w, "# %s\n", strings.Join(f, " "))
-	}
-	writeVerdictText(w, rep.Gate)
 	if rep.Note != "" {
 		fmt.Fprintf(w, "# %s\n", rep.Note)
 	}
