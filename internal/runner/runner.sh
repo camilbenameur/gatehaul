@@ -99,6 +99,16 @@ js() {
   printf '"%s"' "$s"
 }
 
+# end_of TEXT N: the last N characters of TEXT, or all of it when it is shorter
+# ("${TEXT: -N}" is empty then).
+end_of() {
+  if [ "${#1}" -gt "$2" ]; then
+    printf '%s' "${1: -$2}"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 # emit RC JSON: the only thing the runner writes on the original stdout.
 emit() {
   printf 'GATEHAUL1 BEGIN\n%s\nGATEHAUL1 END %s\n' "$2" "$1" >&3
@@ -806,7 +816,7 @@ cmd_submit() {
       case $vout in
         *prerequisite*) die need_full "the host lacks commits the bundle builds on; send a full bundle" ;;
       esac
-      die bundle_invalid "git bundle verify failed: ${vout: -300}"
+      die bundle_invalid "git bundle verify failed: $(end_of "$vout" 300)"
     fi
     heads=$(gitw -C "$REPO" bundle list-heads "$jd/bundle" 2>/dev/null) || die bundle_invalid "cannot list the refs of the bundle"
     refname=
@@ -825,7 +835,7 @@ cmd_submit() {
     esac
     lock_refs
     fout=$(gitw -c transfer.fsckObjects=true -C "$REPO" fetch --quiet --no-tags --force "$jd/bundle" "$refname:refs/gatehaul/$key" 2>&1) \
-      || die bundle_invalid "git fetch failed: ${fout: -300}"
+      || die bundle_invalid "git fetch failed: $(end_of "$fout" 300)"
     unlock_refs
     rm -f -- "$jd/bundle"
   else
@@ -1256,7 +1266,7 @@ prepare_worktree() {
     umask 077
     return 0
   fi
-  PREP_ERR=${out: -200}
+  PREP_ERR=$(end_of "$out" 200)
   umask 077
   return 1
 }

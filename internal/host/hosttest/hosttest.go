@@ -92,6 +92,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"gen_patch_leaves_out_ignored_caches", scenarioGenIgnoredCache},
 		{"gen_patch_over_the_limit_fails", scenarioGenPatchTooLarge},
 		{"gen_patch_failure_has_a_reason", scenarioGenPatchReason},
+		{"refused_bundle_has_a_reason", scenarioRefusedBundle},
 	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
@@ -1515,4 +1516,18 @@ func scenarioGenPatchReason(t *testing.T, b host.Backend) {
 	wantContains(t, "reason", st.Reason, "commit")
 	_, err := r.c.Patch(t.Context(), req.ID)
 	wantRemote(t, err, runner.ErrCodeNoPatch)
+}
+
+// scenarioRefusedBundle: what git says about a bundle it refuses is in the
+// message, even when it is short.
+func scenarioRefusedBundle(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	req := r.req("true", r.commit("a.txt", "one\n"))
+	const junk = "not a bundle\n"
+	req.Bundle = func() (io.ReadCloser, int64, error) {
+		return io.NopCloser(strings.NewReader(junk)), int64(len(junk)), nil
+	}
+	_, err := r.c.Submit(t.Context(), req)
+	wantRemote(t, err, runner.ErrCodeBundleInvalid)
+	wantContains(t, "error", err.Error(), "does not look like")
 }
