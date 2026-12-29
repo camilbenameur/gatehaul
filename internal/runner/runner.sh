@@ -804,6 +804,9 @@ cmd_submit() {
       submit_existing "$id" "$fp"
     fi
     tries=$((tries + 1))
+    if [ "$tries" -ge 3 ] && [ ! -d "$jd" ]; then
+      die disk_full "cannot create the job directory"
+    fi
     if [ "$tries" -ge 15 ]; then
       a=$(file_age "$jd")
       b=$(file_age "$jd/bundle")
@@ -818,8 +821,10 @@ cmd_submit() {
   done
   SUBMIT_JD=$jd
   # Held until meta.json is written (see submitting). A call that tests the lock
-  # holds it for a moment, hence the wait.
-  exec 4>"$jd/submit.lock"
+  # holds it for a moment, hence the wait. The pid is there to find out that the
+  # disk is full before anything else is done.
+  { exec 4>"$jd/submit.lock" && printf '%s\n' "$$" >&4; } 2>/dev/null \
+    || die disk_full "cannot write in the job directory"
   flock -w 10 4 || die internal "cannot lock the job directory"
 
   if [ "$blen" -gt "$MAX_BUNDLE_BYTES" ]; then
@@ -1169,7 +1174,8 @@ cmd_cancel() {
     if [ -e "$jd/exit.json" ]; then
       :
     elif [ ! -e "$jd/started" ]; then
-      write_exit "$id" cancelled user queue "cancelled before it started" null || true
+      # The flag is for a disk so full that only an empty file can be created.
+      write_exit "$id" cancelled user queue "cancelled before it started" null || : >"$jd/cancel" || true
       rm -f -- "$QUEUE"/*-"$id"
     else
       : >"$jd/cancel"
@@ -1193,6 +1199,7 @@ cmd_cancel() {
       if [ ! -e "$jd/exit.json" ] && wait_job_gone "$id" 60; then
         write_exit "$id" cancelled user command "cancelled by the user" null || true
         rm -f -- "$QUEUE"/*-"$id"
+        [ -e "$jd/exit.json" ] || die disk_full "job $id is stopped, but this cannot be recorded"
       fi
     fi
   fi

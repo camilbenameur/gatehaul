@@ -95,6 +95,8 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"gen_patch_failure_has_a_reason", scenarioGenPatchReason},
 		{"refused_bundle_has_a_reason", scenarioRefusedBundle},
 		{"job_of_a_submit_still_at_work_is_queued", scenarioSubmitting},
+		{"full_disk_does_not_block_the_host", scenarioFullDisk},
+		{"full_disk_on_a_new_host", scenarioFullDiskNewHost},
 	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
@@ -1745,4 +1747,63 @@ func scenarioSubmitting(t *testing.T, b host.Backend) {
 	wantRemote(t, err, runner.ErrCodeUnknownJob)
 	_, err = r.c.Cancel(t.Context(), dead.ID)
 	wantRemote(t, err, runner.ErrCodeUnknownJob)
+}
+
+// fullDisk makes every later call find a disk where nothing can be written: a
+// file size limit of 0 fails like a full disk, without a mount.
+func fullDisk(t *testing.T, inj Injector) {
+	t.Helper()
+	rc := filepath.Join(t.TempDir(), "full.sh")
+	if err := os.WriteFile(rc, []byte("trap '' XFSZ\nulimit -f 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inj.SetEnv("BASH_ENV=" + rc)
+}
+
+// scenarioFullDisk: a job that filled the disk can still be read, waited for
+// and stopped, and the host still answers a probe, which is what lets
+// "gatehaul down --delete" remove it.
+func scenarioFullDisk(t *testing.T, b host.Backend) {
+	inj := injector(t, b)
+	r := newRig(t, b)
+	sha := r.commit("a.txt", "one\n")
+	req := r.reqTimeout("echo started; sleep 60", sha, 120*time.Second)
+	r.submit(req)
+	r.waitRunning(req.ID)
+	r.poll("the first line is in the log", func() bool { return r.logText(req.ID) != "" })
+
+	fullDisk(t, inj)
+	p, err := r.c.Probe(t.Context())
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if p.Running == nil || p.Running.ID != req.ID {
+		t.Errorf("running = %+v, want %s", p.Running, req.ID)
+	}
+	wantContains(t, "log", r.logText(req.ID), "started")
+	if ch, err := r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "^start", TailLines: 1}); err != nil || decode(t, ch.DataB64) != "started\n" {
+		t.Errorf("filtered log = %+v, %v", ch, err)
+	}
+	next := r.req("true", sha)
+	next.Bundle = r.bundle(sha, "")
+	_, err = r.c.Submit(t.Context(), next)
+	wantRemote(t, err, runner.ErrCodeDiskFull)
+	st, err := r.c.Cancel(t.Context(), req.ID)
+	if err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	wantState(t, st, "cancelled")
+	r.noProcs(req.ID)
+	if left, _ := filepath.Glob(filepath.Join(b.Root(r.h), ".exec-probe.*")); len(left) != 0 {
+		t.Errorf("the calls left %v behind", left)
+	}
+}
+
+// scenarioFullDiskNewHost: a runner that has to be installed says what is wrong.
+func scenarioFullDiskNewHost(t *testing.T, b host.Backend) {
+	inj := injector(t, b)
+	r := newRig(t, b)
+	fullDisk(t, inj)
+	_, err := r.c.Probe(t.Context())
+	wantRemote(t, err, runner.ErrCodeDiskFull)
 }

@@ -85,7 +85,7 @@ A single script, `runner.sh`, is embedded in the binary with `go:embed`. It is i
 
 **The `GATEHAUL1` protocol.** The remote command line is always `bash -s`; everything goes through stdin, in this order:
 
-1. A preamble, called on a single line so that bash has read all of it before executing anything. It prints `GATEHAUL1 HELLO <version>` (proof that the remote script started), reads exactly the length of the runner with `LC_ALL=C read -N`, installs it if it is missing or if its sha256 does not match (written to a `.tmp` then `mv`, a single winner), checks that the root is not mounted `noexec`, then runs the runner.
+1. A preamble, called on a single line so that bash has read all of it before executing anything. It prints `GATEHAUL1 HELLO <version>` (proof that the remote script started), reads exactly the length of the runner with `LC_ALL=C read -N`, installs it if it is missing or if its sha256 does not match (written to a `.tmp` then `mv`, a single winner), checks that the root is not mounted `noexec`, then runs the runner. A full disk skips that check and only stops the installation of a new runner (`disk_full`): with the runner already there, `probe`, `wait`, `log`, `cancel` and so `gatehaul down --delete` still work.
 2. The runner itself (a few dozen KB).
 3. The request header: a `GATEHAUL1 <subcommand>` line, `key=value` lines, then an empty line. Values are restricted to `[A-Za-z0-9._:,/+=-]`; free text (command, search pattern) is base64 in a key ending in `_b64`. The runner validates every value and never evaluates any of them.
 4. The payload, for `submit` only: exactly `bundle_len` bytes of git bundle.
