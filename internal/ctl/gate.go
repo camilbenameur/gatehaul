@@ -5,14 +5,17 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/camilbenameur/gatehaul/internal/detect"
 	"github.com/camilbenameur/gatehaul/internal/gate"
 	"github.com/camilbenameur/gatehaul/internal/job"
+	"github.com/camilbenameur/gatehaul/internal/lock"
 	"github.com/camilbenameur/gatehaul/internal/out"
 	"github.com/camilbenameur/gatehaul/internal/runner"
 )
@@ -99,15 +102,18 @@ func (c *Controller) gateSpec(ctx context.Context, o GateOptions) (*job.GateSpec
 		parser = gate.ParserAuto
 	}
 
-	pol := gate.Policy{Parser: parser, Command: cmd, Dir: subdir}
-	if e := c.checkPolicy(pol, o.AcceptDrop); e != nil {
-		return nil, "", e
-	}
-	nonce := make([]byte, 8)
-	if _, err := io.ReadFull(c.Entropy, nonce); err != nil {
+	parser = gate.ParserOf(parser, cmd)
+
+	b := make([]byte, 8)
+	if _, err := io.ReadFull(c.Entropy, b); err != nil {
 		return nil, "", asError(err, out.CodeCacheError, "retry; if it persists, check that the system can provide random numbers")
 	}
-	return &job.GateSpec{Parser: parser, Nonce: hex.EncodeToString(nonce), Policy: pol.Fingerprint(), AcceptDrop: o.AcceptDrop}, cmd, nil
+	nonce := hex.EncodeToString(b)
+	pol := gate.Policy{Parser: parser, Command: cmd, Dir: subdir}
+	if e := c.checkPolicy(ctx, pol, o.AcceptDrop, nonce); e != nil {
+		return nil, "", e
+	}
+	return &job.GateSpec{Parser: parser, Nonce: nonce, Policy: pol.Fingerprint(), AcceptDrop: o.AcceptDrop}, cmd, nil
 }
 
 // detectGate is the gate of the project files in subdir (docs/SPEC.md §2). The
@@ -146,8 +152,19 @@ func dirName(subdir string) string {
 // checkPolicy approves the gate on first use. A gate that differs from the
 // approved one is refused (exit 4) unless the person who runs it passes
 // --accept-drop, which approves the new one: an agent that edits a command to
-// make it weaker must not be able to approve its own change.
-func (c *Controller) checkPolicy(p gate.Policy, accept bool) *out.Error {
+// make it weaker must not be able to approve its own change. nonce is that of
+// the job about to be sent.
+func (c *Controller) checkPolicy(ctx context.Context, p gate.Policy, accept bool, nonce string) *out.Error {
+	release, err := c.lockPolicies(ctx)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return &out.Error{Code: out.CodeLockBusy, Message: "another gatehaul is reading or writing the approved gates: " + err.Error(),
+				Fix: "wait for it to finish, then run the gate again", Exit: out.ExitInfra}
+		}
+		return asError(err, out.CodeCacheError, "check the permissions of "+c.Cache.Dir()+" (set GATEHAUL_CACHE_DIR to move it)")
+	}
+	defer func() { _ = release() }()
+
 	store := gate.Policies{Dir: c.Cache.Dir()}
 	st, old, err := store.Check(c.Repo, p)
 	if err != nil {
@@ -155,6 +172,9 @@ func (c *Controller) checkPolicy(p gate.Policy, accept bool) *out.Error {
 			Fix: "remove the damaged file, or check the permissions of " + c.Cache.Dir() + " (set GATEHAUL_CACHE_DIR to move it)", Exit: out.ExitInfra}
 	}
 	if st == gate.PolicySame {
+		if accept {
+			c.cacheWarn(store.Confirm(c.Repo, p.Dir, p.Fingerprint()))
+		}
 		return nil
 	}
 	if st == gate.PolicyChanged && !accept {
@@ -163,7 +183,11 @@ func (c *Controller) checkPolicy(p gate.Policy, accept bool) *out.Error {
 				old.ApprovedAt, old.Command, old.Parser, dirName(old.Dir), p.Command, p.Parser),
 			Fix: "if the change is intended, a person approves it by running the gate again with --accept-drop; otherwise restore the approved command"}
 	}
-	if err := store.Approve(c.Repo, p, c.Clock.Now()); err != nil {
+	firstUse := ""
+	if !accept {
+		firstUse = nonce
+	}
+	if err := store.Approve(c.Repo, p, c.Clock.Now(), firstUse); err != nil {
 		return &out.Error{Code: out.CodeCacheError, Message: "cannot record the approval of the gate: " + err.Error(),
 			Fix: "check the permissions of " + c.Cache.Dir() + " (set GATEHAUL_CACHE_DIR to move it)", Exit: out.ExitInfra}
 	}
@@ -173,6 +197,42 @@ func (c *Controller) checkPolicy(p gate.Policy, accept bool) *out.Error {
 		fmt.Fprintf(c.Stderr, "gate change approved (--accept-drop): %s (%s, in %s)\n", p.Command, p.Parser, dirName(p.Dir))
 	}
 	return nil
+}
+
+// policyLockWait bounds the wait for the lock of the approved gates, which is
+// held for the time of a few small reads and writes.
+const policyLockWait = 10 * time.Second
+
+func (c *Controller) lockPolicies(ctx context.Context) (release func() error, err error) {
+	lctx, cancel := context.WithTimeout(ctx, policyLockWait)
+	defer cancel()
+	return lock.Acquire(lctx, filepath.Join(c.Cache.Dir(), "gates.lock"))
+}
+
+// settlePolicy records in the approval of the gate what job d showed. After a
+// green gate it stands for good. A first gate whose
+// tests could not be counted proved nothing: its approval is withdrawn, or the
+// corrected command would be refused as a change.
+func (c *Controller) settlePolicy(ctx context.Context, d job.Dispatch, v *GateReport) {
+	if v.Exit != out.ExitOK && v.Code != out.CodeUnverifiable {
+		return
+	}
+	release, err := c.lockPolicies(ctx)
+	if err != nil {
+		c.cacheWarn(err)
+		return
+	}
+	defer func() { _ = release() }()
+	store := gate.Policies{Dir: c.Cache.Dir()}
+	if v.Exit == out.ExitOK {
+		c.cacheWarn(store.Confirm(d.Repo, d.Dir, d.Gate.Policy))
+		return
+	}
+	withdrawn, err := store.Withdraw(d.Repo, d.Dir, d.Gate.Nonce)
+	c.cacheWarn(err)
+	if withdrawn {
+		fmt.Fprintln(c.Stderr, "gate approval withdrawn: this first gate could not be counted, so the corrected command will be approved on first use")
+	}
 }
 
 // judgeFinished computes the verdict of every gate job in rs whose command
@@ -198,6 +258,7 @@ func (c *Controller) judge(ctx context.Context, r *jobResult) {
 	v := c.verdict(ctx, r)
 	r.verdict = v
 	if v.Exit != out.ExitInfra {
+		c.settlePolicy(ctx, r.d, v) // before the verdict is stored: a crash in between repeats it
 		c.cacheWarn(c.Cache.SaveVerdict(r.d.ID, v))
 	}
 }

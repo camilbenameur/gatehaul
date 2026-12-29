@@ -36,6 +36,20 @@ func DefaultCommand(parser string) string {
 	return ""
 }
 
+// ParserOf is the parser that counts cmd: ParserAuto becomes that of the
+// default command when cmd is one, so that the detected gate and the same
+// command typed by hand are one gate.
+func ParserOf(parser, cmd string) string {
+	if parser == ParserAuto {
+		for _, p := range []string{ParserGoTestJSON, ParserJUnit} {
+			if cmd == DefaultCommand(p) {
+				return p
+			}
+		}
+	}
+	return parser
+}
+
 // Prefix starts every line of the JUnit report that Wrap prints. The nonce is
 // drawn by the controller for each job, so that a line of ordinary output does
 // not look like a report.
