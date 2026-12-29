@@ -10,12 +10,14 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/camilbenameur/gatehaul/internal/detect"
+	"github.com/camilbenameur/gatehaul/internal/gate"
 	"github.com/camilbenameur/gatehaul/internal/ghx"
 	"github.com/camilbenameur/gatehaul/internal/out"
 )
@@ -210,17 +212,12 @@ func Run(ctx context.Context, o Options) Report {
 		}
 	}
 
-	const gateRole = "the gate is only used by gatehaul gate; gatehaul run -- <cmd> works without it"
 	if top == "" {
 		add(out.Skip("gate", "repo"))
-	} else if gate, dir, ok := detect.FindGate(o.DirFS(top), gateSearchDepth); ok && dir == "" {
-		r.Resolved["gate"] = detect.Value{Value: gate.Command, Source: gate.Source, Fallback: "a gatehaul.toml"}
-		add(out.OK("gate", gate.Command+" (from "+gate.Source+")"))
-	} else if ok {
-		r.Resolved["gate"] = detect.Value{Value: gate.Command, Source: dir + "/" + gate.Source, Fallback: "a gatehaul.toml"}
-		add(out.Warn("gate", out.CodeGateSubdir,
-			fmt.Sprintf("no test command at the repository root; found %s in %s (%s). %s", gate.Source, dir, gate.Command, gateRole),
-			subdirFix(gate, dir)))
+	} else if g, dir, ok := detect.FindGate(o.DirFS(top), gateSearchDepth); ok {
+		v, c := gateCheck(g, dir)
+		r.Resolved["gate"] = v
+		add(c)
 	} else {
 		add(out.Warn("gate", out.CodeNoGate,
 			"no test command recognised at the root or in subdirectories (looked for gatehaul.toml, go.mod, package.json with a test script, Cargo.toml, pyproject.toml); "+gateRole,
@@ -269,6 +266,36 @@ func Run(ctx context.Context, o Options) Report {
 // for a project when the root has none.
 const gateSearchDepth = 3
 
+const gateRole = "the gate is only used by gatehaul gate; gatehaul run -- <cmd> works without it"
+
+// gateCheck reports the gate found in dir ("" for the root). It is OK only for
+// a gate that gatehaul gate runs without a command; the others get the code
+// that gatehaul gate would refuse them with.
+func gateCheck(g detect.Gate, dir string) (detect.Value, out.Check) {
+	runs := gate.DefaultCommand(g.Parser)
+	if runs != "" {
+		g.Command = runs
+	}
+	v := detect.Value{Value: g.Command, Source: path.Join(dir, g.Source), Fallback: "gatehaul gate -- <cmd>"}
+	isToml := g.Source == "gatehaul.toml"
+	switch {
+	case dir != "":
+		found := g.Source + " in " + dir
+		if !isToml {
+			found += " (" + g.Command + ")"
+		}
+		return v, out.Warn("gate", out.CodeGateSubdir, "no test command at the repository root; found "+found+". "+gateRole, subdirFix(g, dir))
+	case isToml:
+		return v, out.Warn("gate", out.CodeGateTomlPlanned, "gatehaul.toml is not read yet, so the gate it describes cannot run; "+gateRole,
+			"name the command: gatehaul gate -- <cmd>")
+	case runs == "":
+		return v, out.Warn("gate", out.CodeNoGateParser,
+			g.Command+" was detected ("+g.Source+"), but gatehaul gate cannot count its tests yet; "+gateRole,
+			"gatehaul run -- "+g.Command+" (its exit code only, without proof that the tests ran)")
+	}
+	return v, out.OK("gate", g.Command+" (from "+g.Source+")")
+}
+
 // subdirFix is a runnable command for the gate found in dir.
 func subdirFix(g detect.Gate, dir string) string {
 	switch g.Source {
@@ -281,7 +308,7 @@ func subdirFix(g detect.Gate, dir string) string {
 	case "pyproject.toml":
 		return "gatehaul run --cd " + dir + " -- pytest"
 	}
-	return "gatehaul run --cd " + dir + " -- <your test command> (a gatehaul.toml is only read at the repository root)"
+	return "gatehaul run --cd " + dir + " -- <your test command> (gatehaul.toml is not read yet)"
 }
 
 // selfCheck says how next: lines name gatehaul, and warns when that is not

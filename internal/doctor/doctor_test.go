@@ -376,6 +376,45 @@ func TestGateInASubdirectory(t *testing.T) {
 	}
 }
 
+// doctor is as strict as "gatehaul gate" without a command: ok only for a gate
+// that it runs, else a warning with the code of its refusal.
+func TestGateIsOKOnlyWhenGatehaulGateRunsIt(t *testing.T) {
+	npm := `{"scripts":{"test":"jest"}}`
+	cases := []struct {
+		name, file, content string
+		level               out.Level
+		code                out.Code
+		fix, message, value string // fix and message: substrings
+	}{
+		{"pytest", "pyproject.toml", "", out.LevelOK, "", "", `pytest --junitxml="$GATEHAUL_JUNIT" (from pyproject.toml)`, `pytest --junitxml="$GATEHAUL_JUNIT"`},
+		{"npm", "package.json", npm, out.LevelWarning, out.CodeNoGateParser, "gatehaul run -- npm test (", "npm test was detected (package.json)", "npm test"},
+		{"cargo", "Cargo.toml", "", out.LevelWarning, out.CodeNoGateParser, "gatehaul run -- cargo test (", "cargo test was detected (Cargo.toml)", "cargo test"},
+		{"gatehaul.toml", "gatehaul.toml", "", out.LevelWarning, out.CodeGateTomlPlanned, "gatehaul gate -- <cmd>", "gatehaul.toml is not read yet", "(from gatehaul.toml)"},
+		{"gatehaul.toml in a subdirectory", "api/gatehaul.toml", "", out.LevelWarning, out.CodeGateSubdir, "gatehaul run --cd api -- <your test command> (gatehaul.toml is not read yet)", "found gatehaul.toml in api. ", "(from gatehaul.toml)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Run(context.Background(), Options{
+				Runner: scenario(), Dir: dir, Getenv: func(string) string { return "" }, Self: onPath,
+				DirFS: func(string) fs.FS { return fstest.MapFS{tc.file: {Data: []byte(tc.content)}} },
+			})
+			if !r.OK {
+				t.Errorf("the gate check never blocks: %+v", r.Checks)
+			}
+			c := expect(t, r, "gate", tc.level, tc.code)
+			if err := c.Validate(); err != nil {
+				t.Error(err)
+			}
+			if !strings.Contains(c.Fix, tc.fix) || !strings.Contains(c.Message, tc.message) {
+				t.Errorf("message = %q, fix = %q", c.Message, c.Fix)
+			}
+			if got := r.Resolved["gate"]; got.Value != tc.value || got.Source != tc.file || strings.Contains(got.Fallback, "gatehaul.toml") {
+				t.Errorf("resolved gate = %+v", got)
+			}
+		})
+	}
+}
+
 func TestNoGateAnywhere(t *testing.T) {
 	r := Run(context.Background(), Options{
 		Runner: scenario(), Dir: dir, Getenv: func(string) string { return "" }, Self: onPath,
