@@ -40,3 +40,18 @@ func TestGateReadsALongLogInOneCall(t *testing.T) {
 		t.Errorf("the verdict took %d log calls, want 1", calls)
 	}
 }
+
+func TestLogNextKeepsTheFilter(t *testing.T) {
+	e := newEnv(t, running(1))
+	id := "1-01JB0000000000000000000001"
+	seed(t, e, id, headSHA)
+	e.api.logFn = func(runner.LogRequest) (runner.LogChunk, error) {
+		return runner.LogChunk{Schema: 1, ID: id, State: "failed", DataB64: b64("x\n"), Cursor: 99, Size: 120, Truncated: true}, nil
+	}
+	if code := e.c.Log(context.Background(), LogOptions{ID: id, Grep: "it's|FAIL"}); code != out.ExitOK {
+		t.Fatalf("exit %d; stderr %q", code, e.stderr.String())
+	}
+	if want := "\nnext: gatehaul log " + id + ` --since 99 --grep 'it'\''s|FAIL'` + "\n"; !strings.Contains(e.stdout.String(), want) {
+		t.Fatalf("stdout %q, want it to contain %q", e.stdout.String(), want)
+	}
+}

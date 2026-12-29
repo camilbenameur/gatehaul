@@ -86,6 +86,9 @@ func (c *Controller) Log(ctx context.Context, o LogOptions) int {
 	next := ""
 	if chunk.Truncated {
 		next = c.command("log", d.ID, "--since", fmt.Sprint(chunk.Cursor))
+		if o.Grep != "" {
+			next += " --grep " + shellQuote(o.Grep)
+		}
 	}
 	if o.JSON {
 		if err := out.WriteJSON(c.Stdout, LogReport{ID: d.ID, State: chunk.State, Data: string(data), Cursor: chunk.Cursor, Size: chunk.Size, Truncated: chunk.Truncated, Next: next}); err != nil {
