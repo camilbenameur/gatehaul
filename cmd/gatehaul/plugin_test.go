@@ -2,11 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/camilbenameur/gatehaul/internal/ctl"
 )
 
 // The repository is also a Claude Code plugin and marketplace. These tests keep
@@ -91,6 +94,20 @@ func TestSkillFrontmatter(t *testing.T) {
 	allowed = append(allowed, "Bash(${CLAUDE_SKILL_DIR}/scripts/install.sh *)", "Bash(bash ${CLAUDE_SKILL_DIR}/scripts/install.sh *)")
 	if got := strings.Split(fields["allowed-tools"], ", "); !slices.Equal(got, allowed) {
 		t.Errorf("allowed-tools = %q, want %q", got, allowed)
+	}
+}
+
+// TestIdleShutdownIsStated: a job outlives the agent only until GitHub stops an
+// idle codespace, and the reader must learn it where the promise is made.
+func TestIdleShutdownIsStated(t *testing.T) {
+	limit := fmt.Sprintf("%d minutes", int(ctl.DefaultIdleTimeout.Minutes()))
+	for _, path := range []string{"README.md", "skills/gatehaul/SKILL.md"} {
+		stated := slices.ContainsFunc(strings.Split(string(readRepoFile(t, path)), "\n"), func(line string) bool {
+			return strings.Contains(line, "idle timeout") && strings.Contains(line, limit)
+		})
+		if !stated {
+			t.Errorf("%s has no line with the idle timeout and its %s", path, limit)
+		}
 	}
 }
 
