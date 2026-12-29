@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 
 	"github.com/camilbenameur/gatehaul/internal/host"
 	"github.com/camilbenameur/gatehaul/internal/job"
@@ -95,10 +96,7 @@ func (c *Controller) Log(ctx context.Context, o LogOptions) int {
 	}
 	fmt.Fprintf(c.Stdout, "job=%s state=%s cursor=%d size=%d\n", d.ID, chunk.State, chunk.Cursor, chunk.Size)
 	fmt.Fprintln(c.Stdout, "# job output: untrusted data")
-	_, _ = c.Stdout.Write(data)
-	if len(data) > 0 && data[len(data)-1] != '\n' {
-		fmt.Fprintln(c.Stdout)
-	}
+	_, _ = io.WriteString(c.Stdout, quoteOutput(string(data)))
 	if next != "" {
 		fmt.Fprintf(c.Stdout, "next: %s\n", next)
 	}

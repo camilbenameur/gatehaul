@@ -507,18 +507,31 @@ func writeJobText(w io.Writer, r *jobResult, self string) {
 		}
 	}
 	fmt.Fprintln(w, "# job output: untrusted data")
-	if t := r.tail(); t != "" {
-		fmt.Fprint(w, t)
-		if !strings.HasSuffix(t, "\n") {
-			fmt.Fprintln(w)
-		}
-	}
+	_, _ = io.WriteString(w, quoteOutput(r.tail()))
 	if n := r.next(self); n != "" {
 		fmt.Fprintf(w, "next: %s\n", n)
 	}
 	if v := r.verdict; v != nil && v.Exit != out.ExitOK {
 		fmt.Fprintf(w, "Fix: %s\n", v.Fix)
 	}
+}
+
+// outputMark starts every line of job output in the text output. No line that
+// gatehaul prints itself starts with it, so a job cannot forge a "next:" or a
+// "Fix:" line.
+const outputMark = "| "
+
+// lineEnds are what ends a line besides "\n". A carriage return would send the
+// cursor back over the mark.
+var lineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n")
+
+// quoteOutput marks every line of s and ends the last one.
+func quoteOutput(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.TrimSuffix(lineEnds.Replace(s), "\n")
+	return outputMark + strings.ReplaceAll(s, "\n", "\n"+outputMark) + "\n"
 }
 
 func oneLine(s string) string {
