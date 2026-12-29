@@ -26,11 +26,24 @@ case "$*" in
 esac
 `
 
+// overlappingChmod stands in for chmod on PATH: its first call runs a second
+// installer to its end, as if the two had been started together.
+const overlappingChmod = `#!/usr/bin/env bash
+if mkdir "$FAKE_RELEASE/second" 2>/dev/null; then
+  bash ../../skills/gatehaul/scripts/install.sh "$FAKE_TAG" || exit
+fi
+exec "$REAL_CHMOD" "$@"
+`
+
 // TestInstallChecksProvenance runs the real installer: a file whose build
 // provenance does not verify is neither installed nor run.
 func TestInstallChecksProvenance(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the name bash may resolve to something else on Windows")
+	}
+	realChmod, err := exec.LookPath("chmod")
+	if err != nil {
+		t.Fatal(err)
 	}
 	const noted = "relying on the checksum"
 	for _, tc := range []struct {
@@ -39,10 +52,12 @@ func TestInstallChecksProvenance(t *testing.T) {
 		newest  bool   // no argument: the tag comes from the list of releases
 		verify  string // what gh attestation verify answers: pass, fail or unsupported
 		require string // GATEHAUL_REQUIRE_ATTESTATION
+		overlap bool   // a second installer runs in the middle of this one
 		install bool
 		says    string
 	}{
 		{name: "verified", tag: "v0.1.0-alpha.5", verify: "pass", install: true, says: "provenance verified"},
+		{name: "verified, with another installer at the same time", tag: "v0.1.0-alpha.5", verify: "pass", overlap: true, install: true, says: "provenance verified"},
 		{name: "not verified", tag: "v0.1.0-alpha.5", verify: "fail", says: "signature does not match"},
 		{name: "not verified, opted out", tag: "v0.1.0-alpha.5", verify: "fail", require: "0", install: true, says: noted},
 		// The first four releases have no attestation, but only a person who names one gets it.
@@ -68,6 +83,9 @@ func TestInstallChecksProvenance(t *testing.T) {
 			asset := fmt.Sprintf("gatehaul_%s_%s_%s", tc.tag, runtime.GOOS, runtime.GOARCH)
 			binary := "#!/bin/sh\necho RELEASED BINARY RAN\n"
 			write("path/gh", fakeGh)
+			if tc.overlap {
+				write("path/chmod", overlappingChmod)
+			}
 			write("release/"+asset, binary)
 			write("release/SHA256SUMS", fmt.Sprintf("%x  %s\n", sha256.Sum256([]byte(binary)), asset))
 
@@ -82,6 +100,7 @@ func TestInstallChecksProvenance(t *testing.T) {
 				"GATEHAUL_BIN_DIR="+filepath.Join(dir, "bin"),
 				"GATEHAUL_REQUIRE_ATTESTATION="+tc.require,
 				"FAKE_TAG="+tc.tag, "FAKE_ASSET="+asset, "FAKE_RELEASE="+filepath.Join(dir, "release"), "FAKE_VERIFY="+tc.verify,
+				"REAL_CHMOD="+realChmod,
 			)
 			raw, err := cmd.CombinedOutput()
 			out := string(raw)
@@ -93,6 +112,9 @@ func TestInstallChecksProvenance(t *testing.T) {
 			}
 			if _, statErr := os.Stat(filepath.Join(dir, "bin")); (statErr == nil) != tc.install {
 				t.Errorf("stat of the install directory: %v, want installed = %v", statErr, tc.install)
+			}
+			if left, _ := filepath.Glob(filepath.Join(dir, "bin", ".*")); len(left) > 0 {
+				t.Errorf("the installer left %q behind", left)
 			}
 			if !strings.Contains(out, tc.says) {
 				t.Errorf("the output does not say %q", tc.says)

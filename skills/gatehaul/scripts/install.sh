@@ -55,7 +55,8 @@ fi
 
 asset="gatehaul_${tag}_${os}_${arch}${ext}"
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+stage=''
+trap 'rm -rf -- "$tmp" ${stage:+"$stage"}' EXIT
 
 gh release download "$tag" -R "$REPO" -D "$tmp" -p "$asset" -p SHA256SUMS || fail "cannot download $asset from release $tag" "gh release view $tag -R $REPO"
 
@@ -93,9 +94,12 @@ fi
 
 mkdir -p "$BIN_DIR"
 dest="$BIN_DIR/gatehaul$ext"
-cp "$tmp/$asset" "$dest.tmp"
-chmod +x "$dest.tmp"
-mv -f "$dest.tmp" "$dest"
+# A private directory beside the destination: the final mv is one rename, and
+# two installers that run at the same time never share a file.
+stage=$(mktemp -d "$BIN_DIR/.gatehaul.XXXXXX") || fail "cannot write to $BIN_DIR" "set GATEHAUL_BIN_DIR to a directory you can write to, and run this again"
+cp "$tmp/$asset" "$stage/gatehaul$ext"
+chmod +x "$stage/gatehaul$ext"
+mv -f "$stage/gatehaul$ext" "$dest"
 
 printf 'installed %s (%s, sha256 %s, provenance %s) to %s\n' "$tag" "$os/$arch" "$got" "$provenance" "$dest"
 case ":$PATH:" in
