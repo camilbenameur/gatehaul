@@ -1,7 +1,7 @@
 ---
 name: gatehaul
 description: Run builds, test suites and code generators in the user's own GitHub Codespaces instead of on this machine, with asynchronous jobs that survive the session and patches checked before they touch the working tree. Use it when the user asks to run tests or builds remotely, in a codespace, or "not on my laptop"; when a test suite is too slow or heavy to run locally; when the project's instructions say not to build locally; or when a gatehaul command (gatehaul run, wait, log, gen) appears in the conversation.
-allowed-tools: Bash(gatehaul *), Bash(${CLAUDE_SKILL_DIR}/scripts/install.sh *), Bash(bash ${CLAUDE_SKILL_DIR}/scripts/install.sh *)
+allowed-tools: Bash(gatehaul doctor *), Bash(gatehaul version *), Bash(gatehaul run *), Bash(gatehaul wait *), Bash(gatehaul log *), Bash(gatehaul status *), Bash(gatehaul queue *), Bash(gatehaul cancel *), Bash(${CLAUDE_SKILL_DIR}/scripts/install.sh *), Bash(bash ${CLAUDE_SKILL_DIR}/scripts/install.sh *)
 ---
 
 # gatehaul: builds and tests in the user's own codespaces

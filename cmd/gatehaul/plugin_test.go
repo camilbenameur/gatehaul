@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -79,6 +80,17 @@ func TestSkillFrontmatter(t *testing.T) {
 	}
 	if d := fields["description"]; d == "" || len(d) > 1536 {
 		t.Errorf("description must be set and at most 1536 characters, has %d", len(d))
+	}
+
+	// These run without a permission prompt. The commands that create or delete
+	// a codespace, write to the working tree or approve a gate must ask.
+	var allowed []string
+	for _, cmd := range []string{"doctor", "version", "run", "wait", "log", "status", "queue", "cancel"} {
+		allowed = append(allowed, "Bash(gatehaul "+cmd+" *)")
+	}
+	allowed = append(allowed, "Bash(${CLAUDE_SKILL_DIR}/scripts/install.sh *)", "Bash(bash ${CLAUDE_SKILL_DIR}/scripts/install.sh *)")
+	if got := strings.Split(fields["allowed-tools"], ", "); !slices.Equal(got, allowed) {
+		t.Errorf("allowed-tools = %q, want %q", got, allowed)
 	}
 }
 
