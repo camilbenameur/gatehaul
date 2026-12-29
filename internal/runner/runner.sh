@@ -35,6 +35,7 @@ MAX_LOG_CHUNK=102400
 MAX_WAIT_S=60
 TURN_TIMEOUT_S=3600
 GRACE_S=60
+SUBMIT_WAIT_S=30
 MAX_PROBE_JOBS=50
 PROBE_CMD_BYTES=512
 
@@ -378,6 +379,29 @@ relaunch_job() {
     spawn_job "$id"
   fi
   return 0
+}
+
+# submitting ID: true while a submit of ID is at work. Its connection may be cut
+# once the bundle has arrived: the job then exists a little later, and calling
+# it unknown would have the user run it a second time. The submit holds
+# submit.lock until meta.json is written; one that was killed leaves the lock
+# free, and is given up GRACE_S after it last wrote.
+submitting() {
+  local jd=$JOBS/$1
+  if [ ! -d "$jd" ] || [ -e "$jd/meta.json" ]; then
+    return 1
+  fi
+  if [ -e "$jd/submit.lock" ] && ! (exec 9<"$jd/submit.lock" && flock -n 9) 2>/dev/null; then
+    return 0
+  fi
+  [ "$(file_age "$jd")" -lt "$GRACE_S" ]
+}
+
+# job_known ID: true for a job of this host, including one that is still being
+# submitted, which reads as queued. meta.json is looked at again last: the
+# submit may have ended in between.
+job_known() {
+  [ -e "$JOBS/$1/meta.json" ] || submitting "$1" || [ -e "$JOBS/$1/meta.json" ]
 }
 
 # job_state ID: queued, running or the terminal state.
@@ -797,6 +821,10 @@ cmd_submit() {
     sleep 1
   done
   SUBMIT_JD=$jd
+  # Held until meta.json is written (see submitting). A call that tests the lock
+  # holds it for a moment, hence the wait.
+  exec 4>"$jd/submit.lock"
+  flock -w 10 4 || die internal "cannot lock the job directory"
 
   if [ "$blen" -gt "$MAX_BUNDLE_BYTES" ]; then
     die bundle_too_large "the bundle is larger than $MAX_BUNDLE_BYTES bytes"
@@ -860,6 +888,7 @@ cmd_submit() {
   put "$jd/meta.json" "{\"schema\":$SCHEMA,\"id\":\"$id\",\"key\":\"$key\",\"sha\":\"$sha\",\"kind\":\"$kind\",\"prio\":$prio,\"timeout_s\":$tmo,\"fingerprint\":\"$fp\",\"host_id\":\"$HOST_ID\",\"boot_id\":\"$boot\",\"seq\":\"$seq\",\"created_epoch\":$EPOCHSECONDS}" \
     || die disk_full "cannot write the job record"
   COMMITTED=1
+  exec 4>&-
 
   ticket=$QUEUE/$prio-$seq-$id
   if ! { printf '%s\n%s\n' "$boot" "$EPOCHSECONDS" >"$jd/ticket.tmp" && mv -f -- "$jd/ticket.tmp" "$ticket"; } 2>/dev/null; then
@@ -889,7 +918,7 @@ cmd_wait() {
   fi
   for id in "${ids[@]}"; do
     [[ $id =~ $RE_ID ]] || die bad_request "invalid job id"
-    [ -e "$JOBS/$id/meta.json" ] || die unknown_job "no such job: $id"
+    job_known "$id" || die unknown_job "no such job: $id"
   done
   get_uint timeout_s 0 100000
   limit=$REPLY
@@ -943,7 +972,7 @@ cmd_log() {
   req_match id "$RE_ID"
   id=${H[id]}
   jd=$JOBS/$id
-  [ -e "$jd/meta.json" ] || die unknown_job "no such job: $id"
+  job_known "$id" || die unknown_job "no such job: $id"
   get_uint since 0 9999999999
   since=$REPLY
   get_uint max_bytes "$MAX_LOG_CHUNK" 9999999999
@@ -1092,7 +1121,16 @@ cmd_cancel() {
   req_match id "$RE_ID"
   id=${H[id]}
   jd=$JOBS/$id
-  [ -e "$jd/meta.json" ] || die unknown_job "no such job: $id"
+  if submitting "$id"; then
+    # Nothing can be stopped yet: let the submit end first.
+    (exec 9<"$jd/submit.lock" && flock -w "$SUBMIT_WAIT_S" 9) 2>/dev/null || true
+  fi
+  job_known "$id" || die unknown_job "no such job: $id"
+  if [ ! -e "$jd/meta.json" ]; then
+    # Still being submitted: the job is queued, and the user cancels again.
+    ok "$(status_json "$id" 0)"
+    return 0
+  fi
   reconcile_job "$id"
   if [ ! -e "$jd/exit.json" ]; then
     # The same lock arbitrates with the job's own transition to started.

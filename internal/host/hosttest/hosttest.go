@@ -93,6 +93,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"gen_patch_over_the_limit_fails", scenarioGenPatchTooLarge},
 		{"gen_patch_failure_has_a_reason", scenarioGenPatchReason},
 		{"refused_bundle_has_a_reason", scenarioRefusedBundle},
+		{"job_of_a_submit_still_at_work_is_queued", scenarioSubmitting},
 	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
@@ -1530,4 +1531,142 @@ func scenarioRefusedBundle(t *testing.T, b host.Backend) {
 	_, err := r.c.Submit(t.Context(), req)
 	wantRemote(t, err, runner.ErrCodeBundleInvalid)
 	wantContains(t, "error", err.Error(), "does not look like")
+}
+
+// slowGit puts a git first on the PATH of the host whose "fetch" waits for the
+// file it returns: a submit then stops between its bundle and its job.
+func slowGit(t *testing.T, inj Injector) (goOn string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	goOn = filepath.Join(dir, "go-on")
+	// It also stops waiting when the test is over and its directory is gone.
+	shim := fmt.Sprintf(`#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = fetch ]; then
+    while [ -d '%s' ] && [ ! -e '%s' ]; do sleep 0.1; done
+  fi
+done
+exec '%s' "$@"
+`, dir, goOn, realGit)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inj.SetEnv("PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"))
+	return goOn
+}
+
+// poll returns once ok does, and fails after 15 s.
+func (r *rig) poll(what string, ok func() bool) {
+	r.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			r.t.Fatalf("%s: still not so after 15s", what)
+		}
+		if err := (clock.Real{}).Sleep(r.t.Context(), 50*time.Millisecond); err != nil {
+			r.t.Fatalf("%s: %v", what, err)
+		}
+	}
+}
+
+// lockAwaited reports whether a process is blocked on a flock of file.
+func lockAwaited(file string) bool {
+	id, err := exec.Command("stat", "-c", "%i", file).Output()
+	if err != nil {
+		return false
+	}
+	locks, _ := os.ReadFile("/proc/locks")
+	for _, line := range strings.Split(string(locks), "\n") {
+		if strings.Contains(line, "-> FLOCK") && strings.Contains(line, ":"+strings.TrimSpace(string(id))+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// scenarioSubmitting: the connection of a submit is lost while the host still
+// works on it. The job will exist: it is queued, never unknown, and a cancel
+// stops it before it runs.
+func scenarioSubmitting(t *testing.T, b host.Backend) {
+	inj := injector(t, b)
+	r := newRig(t, b)
+	sha := r.commit("a.txt", "one\n")
+	goOn := slowGit(t, inj)
+	cutSubmit := func(req runner.SubmitRequest) <-chan error {
+		t.Helper()
+		req.Bundle = r.bundle(sha, "")
+		done := make(chan error, 1)
+		inj.InjectCutAfter(runner.Marker + " HELLO")
+		go func() {
+			_, err := r.c.Submit(t.Context(), req)
+			done <- err
+		}()
+		r.poll("the bundle is on the host", func() bool {
+			st, err := os.Stat(filepath.Join(r.jobDir(req.ID), "bundle"))
+			return err == nil && st.Size() > 0
+		})
+		inj.InjectCutAfter("") // only the submit is cut
+		return done
+	}
+	release := func() {
+		t.Helper()
+		if err := os.WriteFile(goOn, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kept := r.req("echo kept", sha)
+	done := cutSubmit(kept)
+	// Even a submit that writes nothing for a long time: its lock is what counts.
+	r.age(r.jobDir(kept.ID), 5*time.Minute)
+	sts, err := r.c.Wait(t.Context(), runner.WaitRequest{IDs: []string{kept.ID}})
+	if err != nil {
+		t.Fatalf("wait during the submit: %v", err)
+	}
+	if sts[0].State != "queued" || sts[0].HostID == "" {
+		t.Errorf("job of a submit at work = %+v, want queued", sts[0])
+	}
+	if ch, err := r.c.Log(t.Context(), runner.LogRequest{ID: kept.ID}); err != nil || ch.State != "queued" || ch.Size != 0 {
+		t.Errorf("log during the submit = %+v, %v; want an empty log, queued", ch, err)
+	}
+	release()
+	if err := <-done; !errors.Is(err, runner.ErrOutcomeUnknown) {
+		t.Fatalf("cut submit: error = %v, want ErrOutcomeUnknown", err)
+	}
+	wantState(t, r.waitDone(kept.ID), "succeeded")
+
+	if err := os.Remove(goOn); err != nil {
+		t.Fatal(err)
+	}
+	dropped := r.req("sleep 60", sha)
+	done = cutSubmit(dropped)
+	cancelled := make(chan error, 1)
+	go func() {
+		_, err := r.c.Cancel(t.Context(), dropped.ID)
+		cancelled <- err
+	}()
+	r.poll("the cancel waits for the submit", func() bool {
+		return len(cancelled) > 0 || lockAwaited(filepath.Join(r.jobDir(dropped.ID), "submit.lock"))
+	})
+	release()
+	<-done
+	if err := <-cancelled; err != nil {
+		t.Fatalf("cancel during the submit: %v", err)
+	}
+	wantState(t, r.waitDone(dropped.ID), "cancelled")
+
+	// A submit that was killed leaves its directory: nobody will finish it.
+	dead := r.req("true", sha)
+	if err := os.Mkdir(r.jobDir(dead.ID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.age(r.jobDir(dead.ID), 5*time.Minute)
+	_, err = r.c.Wait(t.Context(), runner.WaitRequest{IDs: []string{dead.ID}})
+	wantRemote(t, err, runner.ErrCodeUnknownJob)
+	_, err = r.c.Cancel(t.Context(), dead.ID)
+	wantRemote(t, err, runner.ErrCodeUnknownJob)
 }

@@ -100,7 +100,7 @@ The response is `GATEHAUL1 BEGIN`, one line of JSON, then `GATEHAUL1 END <rc>`. 
   history.jsonl        past durations
   repo.git/            bare repository; refs/gatehaul/<key> = last commit received
   wt/<key>/            one worktree per branch
-  jobs/<id>/           bundle, cmd.sh, meta.json, log, started, lock, sid, manifest.json, patch, exit.json
+  jobs/<id>/           submit.lock, bundle, cmd.sh, meta.json, log, started, lock, sid, manifest.json, patch, exit.json
   queue/<prio>-<seq>-<id>   waiting tickets
   lock                 lock for the execution turn
 ```
@@ -114,11 +114,11 @@ Each one is **a single SSH round trip**, which costs about 5 s with `gh codespac
 | Subcommand | Role |
 |---|---|
 | `probe` | Returns the runner version, `host_id`, `boot_id`, the queue depth, the running job and its age, the unfinished jobs (`jobs`: the running one, then at most 50 queued ones in queue order, each with its id, state, queue position, age, priority, branch key, kind and the first 512 bytes of its command in base64), the `refs/gatehaul/*`, the tools present, the free disk space and whether a token variable is present. **Also starts reconciliation** (§5.3). |
-| `submit` | Receives the header and the bundle. Idempotent (§3). Verifies the bundle (`git bundle verify`, `list-heads` contains the expected SHA, `transfer.fsckObjects`, size capped at 2 GiB), fetches it, writes the ticket, detaches the job with `setsid` and returns the id. If a prerequisite of the incremental bundle is missing, it answers `need_full` and the controller sends a full bundle under the same id. |
+| `submit` | Receives the header and the bundle. Idempotent (§3). Verifies the bundle (`git bundle verify`, `list-heads` contains the expected SHA, `transfer.fsckObjects`, size capped at 2 GiB), fetches it, writes the ticket, detaches the job with `setsid` and returns the id. If a prerequisite of the incremental bundle is missing, it answers `need_full` and the controller sends a full bundle under the same id. Holds `submit.lock` until `meta.json` exists: a `wait`, `log` or `cancel` that comes meanwhile (the connection of the submit was cut, the host is still at work) finds the job `queued`, not unknown. A submit that was killed is given up after 60 s. |
 | `wait` | Waits at most 60 s for one or more jobs to finish, then returns their state and the end of their log. Imposed order: read `exit.json`, drain the log to the end, then answer. The controller chains independent slices; no orphan wait is left on the host. |
 | `log` | Full log, filtered (`grep -E`) or from a byte cursor, cut at the last line end, with `cursor` and `truncated` |
 | `patch` | The patch of a `gen` that succeeded, in base64, with its recomputed sha256 and its size (8 MiB at most); `no_patch` otherwise |
-| `cancel` | TERM to the session group, KILL after 10 s, `GATEHAUL_JOB` sweep, ticket removal. Writes `cancelled` only if `exit.json` does not exist yet. |
+| `cancel` | Waits up to 30 s for a submit still at work. TERM to the session group, KILL after 10 s, `GATEHAUL_JOB` sweep, ticket removal. Writes `cancelled` only if `exit.json` does not exist yet. |
 | `gc` | Deletes jobs finished more than N days ago |
 
 ### 5.2 Life of a job (`__job` mode, detached)
