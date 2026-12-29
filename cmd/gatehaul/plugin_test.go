@@ -98,7 +98,9 @@ func TestSkillFrontmatter(t *testing.T) {
 	for _, cmd := range []string{"doctor", "version", "run", "wait", "log", "status", "queue", "cancel"} {
 		allowed = append(allowed, "Bash(gatehaul "+cmd+" *)")
 	}
-	allowed = append(allowed, "Bash(${CLAUDE_SKILL_DIR}/scripts/install.sh *)", "Bash(bash ${CLAUDE_SKILL_DIR}/scripts/install.sh *)")
+	// The installer runs unasked for the newest release only: with an argument
+	// it can install one that has no build provenance.
+	allowed = append(allowed, "Bash(${CLAUDE_SKILL_DIR}/scripts/install.sh)", "Bash(bash ${CLAUDE_SKILL_DIR}/scripts/install.sh)")
 	if got := strings.Split(fields["allowed-tools"], ", "); !slices.Equal(got, allowed) {
 		t.Errorf("allowed-tools = %q, want %q", got, allowed)
 	}
