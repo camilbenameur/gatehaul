@@ -50,9 +50,11 @@ their own machine.
   stores or prints a token: `gh` does all calls.
 - **Nothing is run twice by mistake.** An unknown outcome is reported as
   `outcome_unknown`, and the answer is to `wait`, not to submit again.
-- **Verify what is installed.** The installer checks the provenance of the
-  binary with `gh attestation verify` when `gh` can, and the release's
-  `SHA256SUMS` always.
+- **Verify what is installed.** The installer checks the release's
+  `SHA256SUMS` always, and with `gh attestation verify`, when `gh` can, that
+  the release workflow of this repository built the binary for that tag. It
+  refuses a binary that does not verify; the releases made before attestations
+  existed are taken on the checksum, only when asked for by name.
 - **Explicit consent for cost and for lowering the bar.** Creating a codespace
   and `--accept-drop` (a lower test count, a changed gate command) are
   decisions of the user, not of an agent.

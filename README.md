@@ -26,7 +26,7 @@ In Claude Code:
 
 (On Claude Code 2.1.275 or later, one step: `/plugin install gatehaul --marketplace camilbenameur/gatehaul`.)
 
-Then ask Claude to "run the tests in a codespace". The first time, the skill installs the CLI from the latest release, after checking it against the release's `SHA256SUMS`, and runs `gatehaul doctor`. You need `gh` logged in with the `codespace` scope:
+Then ask Claude to "run the tests in a codespace". The first time, the skill installs the CLI from the latest release, after checking it against the release's `SHA256SUMS` and its build provenance, and runs `gatehaul doctor`. You need `gh` logged in with the `codespace` scope:
 
 ```bash
 gh auth refresh -h github.com -s codespace
@@ -97,7 +97,7 @@ If the laptop disconnects at any step, `gatehaul wait <id>` resumes from where i
 
 ## Use the CLI directly
 
-The skill installs it for you. To install it by hand, run [`skills/gatehaul/scripts/install.sh`](skills/gatehaul/scripts/install.sh) (it needs `gh`, and verifies `SHA256SUMS`), download a binary from the [releases](https://github.com/camilbenameur/gatehaul/releases), or build from source with Go 1.26 or later: `go install github.com/camilbenameur/gatehaul/cmd/gatehaul@latest`.
+The skill installs it for you. To install it by hand, run [`skills/gatehaul/scripts/install.sh`](skills/gatehaul/scripts/install.sh) (it needs `gh`, verifies `SHA256SUMS` and the build provenance, and refuses a file that does not match), download a binary from the [releases](https://github.com/camilbenameur/gatehaul/releases), or build from source with Go 1.26 or later: `go install github.com/camilbenameur/gatehaul/cmd/gatehaul@latest`.
 
 ```bash
 cd your-repo
@@ -131,9 +131,9 @@ gatehaul down                    # stops the codespaces that run nothing
 | ✅ | `cancel` stops a queued or running job and everything it started; safe to repeat. `wait --any` returns when the first of several jobs ends | done |
 | 🔜 | Several codespaces behind one queue, with priorities | next |
 | 🔜 | A Claude Code `Stop` hook that refuses to end a turn without a green gate on `HEAD` | next |
-| ✅ | Claude Code plugin and skill, with a checksum-verified installer | done |
+| ✅ | Claude Code plugin and skill, with an installer that verifies the checksum and the build provenance | done |
 | ✅ | Pre-release binaries for Linux, macOS and Windows, with `SHA256SUMS` | done |
-| 🔜 | Signed releases: `SHA256SUMS` signed with cosign (keyless), SBOMs and build provenance attestations, from the first release made by the new workflow | next |
+| ✅ | Signed releases, since v0.1.0-alpha.5: `SHA256SUMS` signed with cosign (keyless), SBOMs and build provenance attestations | done |
 
 Exit codes: `0` ok, `1` the command failed, `2` usage, `3` still running, `4` false green, `5` environment, `6` patch refused.
 

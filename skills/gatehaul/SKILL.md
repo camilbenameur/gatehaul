@@ -11,7 +11,7 @@ gatehaul is a CLI on top of `gh`. It sends the **committed** state of a branch t
 ## 1. Make sure the CLI is there
 
 1. Run `gatehaul version`. If it prints a version, go to step 3.
-2. Otherwise install it: `bash ${CLAUDE_SKILL_DIR}/scripts/install.sh`. The script downloads the latest release for this OS and architecture with `gh`, verifies it against the release's `SHA256SUMS` (and its build provenance with `gh attestation verify` when the release has one), and installs it into `~/.local/bin` (or `$GATEHAUL_BIN_DIR`). Tell the user what you are installing before you run it. If `~/.local/bin` is not on `PATH`, call it by its full path: `next:` lines then name that full path, so they still run as written.
+2. Otherwise install it: `bash ${CLAUDE_SKILL_DIR}/scripts/install.sh`. The script downloads the latest release for this OS and architecture with `gh`, verifies it against the release's `SHA256SUMS` (and its build provenance with `gh attestation verify` when this `gh` can), and installs it into `~/.local/bin` (or `$GATEHAUL_BIN_DIR`). If it refuses the file, stop and show its message to the user: do not get the CLI another way. Tell the user what you are installing before you run it. If `~/.local/bin` is not on `PATH`, call it by its full path: `next:` lines then name that full path, so they still run as written.
 3. In the repository, run `gatehaul doctor`. Every problem comes with a `Fix:` line: follow it, or show it to the user when it needs them (for example `gh auth refresh -h github.com -s codespace` opens a browser).
 
 ## 2. Hosts cost money: ask first

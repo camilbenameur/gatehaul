@@ -105,7 +105,9 @@ jobs:
             SHA256SUMS
           for f in gatehaul_*; do
             case "$f" in *.sbom.json) continue ;; esac
-            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF"
           done
 
       - name: Build a snapshot; nothing is signed or published
