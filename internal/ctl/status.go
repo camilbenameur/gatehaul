@@ -258,15 +258,8 @@ func (c *Controller) jobStatus(ctx context.Context, o StatusOptions) int {
 	if e := c.checkRepo(d); e != nil {
 		return c.fail(o.JSON, e)
 	}
-	r := &jobResult{d: d, state: job.Queued, status: runner.JobStatus{ID: d.ID, State: string(job.Queued)}}
-	if st, ok, err := c.Cache.LoadStatus(d.ID); err == nil && ok {
-		if s, perr := job.Parse(st.State); perr == nil {
-			r.status, r.state, r.done = st, s, s.Terminal()
-			if s == job.Lost {
-				r.code = codeForStage(st.Stage)
-			}
-		}
-	}
+	cached := c.cachedResult(d)
+	r := cached.reopened()
 	checked, note := r.done, ""
 	if !r.done {
 		hosts, e := c.discover(ctx)
@@ -275,6 +268,8 @@ func (c *Controller) jobStatus(ctx context.Context, o StatusOptions) int {
 		}
 		h, found := hostFor(hosts, d)
 		switch {
+		case found != hostFound && cached.done:
+			r, checked = cached, true // still not listed: it stays lost
 		case found == hostGone:
 			note, r.code = d.Host+" no longer exists: the job died with it", out.CodeHostGone
 		case found == hostRecreated:

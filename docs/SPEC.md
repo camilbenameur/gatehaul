@@ -80,6 +80,7 @@ The v0.1 backend is GitHub Codespaces, driven by `gh`. The `Transport` and `Life
 - **Concurrent creation:** `up` takes a local file lock during `list` then `create`, and reads the list again after getting the lock: two agents started at the same time do not exceed the cap. Any host still listed holds its number, even while it is being deleted.
 - **States:** those of `gh` (`Available`, `Starting`, `ShuttingDown`, `Provisioning`, `Shutdown`, `Failed`…) are sorted into `Running`, `Busy`, `Stopped`, `NotFound` or `Failed`. An unknown state is never `Running`: it marks the host concerned as unusable, without blocking the others. `GH_HOST` is respected and `gh auth switch` is never called.
 - **Replacement:** `/workspaces/.gatehaul/host.id`, drawn at random at install time, is returned by `probe` and copied into every job. A codespace deleted then recreated under the same name gives `lost` with `host_replaced`, not "unknown job".
+- **Absence:** a job is `lost` when `gh codespace list` does not show its codespace (`host_gone`, or `host_replaced` when another one has its number), but one list proves little: that of another account is empty. The next `wait`, `status` or `cancel` on such a job looks the codespace up again, and asks it when it is listed.
 
 ## 5. Host side: the runner
 

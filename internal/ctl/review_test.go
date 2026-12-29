@@ -214,6 +214,54 @@ func TestWaitJobOfARecreatedCodespaceIsLostAndStaysLost(t *testing.T) {
 	}
 }
 
+// gh lists no codespace while another account is active, for example.
+func TestJobOfAHostThatIsListedAgainIsNotLost(t *testing.T) {
+	other := running(1)
+	other.Name = "cs-other"
+	for name, list := range map[string][]host.Host{"absent": nil, "another codespace": {other}} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, list...)
+			seedHost(t, e, mineID, 1, "cs-1")
+			state := "running"
+			e.api.waitFn = func(runner.WaitRequest) ([]runner.JobStatus, error) {
+				return []runner.JobStatus{{Schema: 1, ID: mineID, State: state, HostID: "hid-1"}}, nil
+			}
+			cancelled := false
+			e.api.cancelFn = func(id string) (runner.JobStatus, error) {
+				cancelled = true
+				return runner.JobStatus{Schema: 1, ID: id, State: "running", HostID: "hid-1"}, nil
+			}
+			ctx, wait := context.Background(), WaitOptions{IDs: []string{mineID}, Block: time.Minute}
+			status := func() string {
+				e.stdout.Reset()
+				e.c.Status(ctx, StatusOptions{ID: mineID})
+				return e.stdout.String()
+			}
+			if code := e.c.Wait(ctx, wait); code != out.ExitInfra {
+				t.Fatalf("exit %d, want 5", code)
+			}
+			if s := status(); !strings.Contains(s, " state=lost ") || !strings.Contains(s, "next: gatehaul run -- ") {
+				t.Errorf("status while the host is not listed: %q", s)
+			}
+
+			e.be.hosts = []host.Host{running(1)}
+			if s := status(); !strings.Contains(s, " state=running ") {
+				t.Errorf("status once it is listed again: %q", s)
+			}
+			if e.c.Cancel(ctx, CancelOptions{ID: mineID}); !cancelled {
+				t.Error("cancel did not ask the host")
+			}
+			state = "succeeded"
+			if code := e.c.Wait(ctx, wait); code != out.ExitOK {
+				t.Errorf("wait: exit %d, want 0; stdout %q", code, e.stdout.String())
+			}
+			if st, _, err := e.cache.LoadStatus(mineID); err != nil || st.State != "succeeded" {
+				t.Errorf("recorded %q, %v", st.State, err)
+			}
+		})
+	}
+}
+
 func TestWaitJobOfADeletedHostDoesNotFailTheOtherJobs(t *testing.T) {
 	e := newEnv(t, running(2)) // gatehaul-1 no longer exists
 	a, b := "1-01JB0000000000000000000001", "2-01JB0000000000000000000002"

@@ -159,19 +159,7 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 	res := make([]*jobResult, len(ds))
 	byID := map[string]*jobResult{}
 	for i, d := range ds {
-		r := &jobResult{d: d}
-		if st, ok, err := c.Cache.LoadStatus(d.ID); err == nil && ok {
-			if s, perr := job.Parse(st.State); perr == nil {
-				r.status, r.state, r.done = st, s, s.Terminal()
-				if s == job.Lost {
-					r.code = codeForStage(st.Stage)
-				}
-			}
-		}
-		if r.state == "" {
-			r.state = job.Queued
-			r.status = runner.JobStatus{ID: d.ID, State: string(job.Queued), HostID: d.HostID, SHA: d.SHA}
-		}
+		r := c.cachedResult(d).reopened()
 		res[i], byID[d.ID] = r, r
 	}
 	if satisfied(res, all) {

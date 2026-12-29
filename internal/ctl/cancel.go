@@ -55,7 +55,7 @@ func (c *Controller) Cancel(ctx context.Context, o CancelOptions) int {
 	if e := c.checkRepo(d); e != nil {
 		return c.fail(o.JSON, e)
 	}
-	r := c.cachedResult(d)
+	r := c.cachedResult(d).reopened()
 	note := ""
 	if r.done {
 		note = fmt.Sprintf("it was already %s: nothing to cancel", r.state)
@@ -113,7 +113,7 @@ func (c *Controller) cancelTarget(ctx context.Context, o CancelOptions) (job.Dis
 // cachedResult is what this machine already knows of d: the saved status when
 // it is a terminal one, else a queued job.
 func (c *Controller) cachedResult(d job.Dispatch) *jobResult {
-	r := &jobResult{d: d, state: job.Queued, status: runner.JobStatus{ID: d.ID, State: string(job.Queued), HostID: d.HostID, SHA: d.SHA}}
+	r := queuedResult(d)
 	if st, ok, err := c.Cache.LoadStatus(d.ID); err == nil && ok {
 		if s, perr := job.Parse(st.State); perr == nil {
 			r.status, r.state, r.done = st, s, s.Terminal()
@@ -123,6 +123,22 @@ func (c *Controller) cachedResult(d job.Dispatch) *jobResult {
 		}
 	}
 	return r
+}
+
+// queuedResult is a job nothing is known of but its dispatch.
+func queuedResult(d job.Dispatch) *jobResult {
+	return &jobResult{d: d, state: job.Queued, status: runner.JobStatus{ID: d.ID, State: string(job.Queued), HostID: d.HostID, SHA: d.SHA}}
+}
+
+// reopened is r for a command that looks its host up again. A job recorded lost
+// only because a list of codespaces did not show its host is pending again:
+// such a list proves little, that of another account is empty.
+func (r *jobResult) reopened() *jobResult {
+	byList := r.status.Stage == stageGone || r.status.Stage == stageReplaced && r.status.HostID == ""
+	if r.state != job.Lost || !byList {
+		return r
+	}
+	return queuedResult(r.d)
 }
 
 // cancelOn asks host h to cancel r and records what it answers in r and in the
