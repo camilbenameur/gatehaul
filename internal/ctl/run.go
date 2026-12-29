@@ -153,6 +153,7 @@ func (c *Controller) dispatch(ctx context.Context, o RunOptions, kind string, al
 		ID: id, Repo: c.Repo, Host: h.DisplayName, HostNum: h.Num, HostID: p.HostID, HostName: h.Name, Ref: fullRef,
 		Key: req.Key, SHA: sha, Kind: req.Kind, Cmd: CommandString(o.Cmd), Dir: subdir, Fingerprint: req.Fingerprint,
 		SubmittedAt: c.Clock.Now().UTC().Format(time.RFC3339), Gate: o.Gate,
+		Asked: o.Ref, TimeoutS: int64(o.Timeout / time.Second),
 	}
 	if kind == runner.KindGen {
 		// The patch of a gen job is applied to this work tree and no other.

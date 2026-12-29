@@ -206,6 +206,12 @@ func TestGenOnAnotherRefDoesNotApplyToTheCurrentBranch(t *testing.T) {
 	if rep.Jobs[0].Code != string(out.CodeStaleBase) {
 		t.Fatalf("report %+v", rep.Jobs[0])
 	}
+	// "run again on this commit" must not send feature again.
+	var v errJSON
+	jsonAfterNoise(t, e.stderr, &v)
+	if !strings.Contains(v.Fix, "run again on this commit: gatehaul gen -- 'gofmt -w .'") {
+		t.Fatalf("Fix %q", v.Fix)
+	}
 	e.wantTreeAsCommitted()
 }
 

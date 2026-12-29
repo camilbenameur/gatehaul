@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/camilbenameur/gatehaul/internal/job"
 	"github.com/camilbenameur/gatehaul/internal/out"
@@ -51,13 +52,20 @@ func guardedCommand(dir, sha, cmd string) string {
 }
 
 // rerun is the command that runs job d again, as the user would type it, with
-// self naming gatehaul (Config.Self).
+// self naming gatehaul (Config.Self). It holds what changes the result: the
+// ref, never the commit, whose branch key would be another one.
 func rerun(self string, d job.Dispatch) string {
 	verb := d.Kind
 	if d.Gate != nil {
 		verb = "gate"
 	}
 	s := commandLine(self, verb)
+	if d.Asked != "" {
+		s += " " + shellQuote(d.Asked)
+	}
+	if t := time.Duration(d.TimeoutS) * time.Second; t != 0 && t != DefaultTimeout {
+		s += " --timeout " + t.String()
+	}
 	if d.Dir != "" {
 		s += " --cd " + shellQuote(d.Dir)
 	}

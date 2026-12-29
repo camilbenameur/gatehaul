@@ -377,9 +377,11 @@ func (c *Controller) checkBase(ctx context.Context, d job.Dispatch, top string, 
 		return e
 	}
 	stale := func(head, why string) *out.Error {
+		here := d
+		here.Asked = "" // what is checked out, not the ref the job ran on
 		return refusal(out.CodeStaleBase, d.ID,
 			fmt.Sprintf("job %s ran on commit %s, but the work tree %s is at %s (%s), so its patch was not applied", d.ID, short(d.SHA), top, head, why),
-			"check out the dispatched commit with git checkout "+d.SHA+" and run: "+c.command("apply", d.ID)+"; or run again on this commit: "+rerun(c.Self, d))
+			"check out the dispatched commit with git checkout "+d.SHA+" and run: "+c.command("apply", d.ID)+"; or run again on this commit: "+rerun(c.Self, here))
 	}
 	head, err := (detect.Git{Runner: c.Runner, Dir: top}).Head(ctx)
 	if errors.Is(err, detect.ErrNoCommit) {

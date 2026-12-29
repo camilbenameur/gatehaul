@@ -4,8 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/camilbenameur/gatehaul/internal/out"
+	"github.com/camilbenameur/gatehaul/internal/runner"
 )
 
 // The full name of the ref decides the branch key: the host ref, the worktree
@@ -60,5 +62,36 @@ func TestGateDropAcceptedOnOneRefLeavesTheOthersAlone(t *testing.T) {
 	e.commit(map[string]string{"results.txt": goPass3})
 	if code, text := gate("main", false); code != out.ExitFalseGreen || !strings.Contains(text, "3 tests executed, fewer than the ratchet of 5") {
 		t.Fatalf("main with 3 tests: exit %d, want 4\n%s", code, text)
+	}
+}
+
+// A job that died with its host is sent again by the command on the next: line:
+// it must test what the first one tested, with the same time to do it.
+func TestRerunKeepsTheRefAndTheTimeout(t *testing.T) {
+	e := newGenEnv(t)
+	gitIn(t, e.repo, "branch", "feature")
+	e.api.waitFn = func(r runner.WaitRequest) ([]runner.JobStatus, error) {
+		return []runner.JobStatus{{Schema: 1, ID: r.IDs[0], State: "running", HostID: "another-host"}}, nil
+	}
+	for _, c := range []struct {
+		ref     string
+		timeout time.Duration
+		want    string
+	}{
+		{"feature", time.Hour, "gatehaul run feature --timeout 1h0m0s -- 'make test'"},
+		{"feature", DefaultTimeout, "gatehaul run feature -- 'make test'"},
+		{"", 90 * time.Second, "gatehaul run --timeout 1m30s -- 'make test'"},
+		{"", DefaultTimeout, "gatehaul run -- 'make test'"},
+		{"HEAD^{commit}", DefaultTimeout, "gatehaul run 'HEAD^{commit}' -- 'make test'"},
+	} {
+		e.reset()
+		o := runOpts("make test")
+		o.Ref, o.Timeout = c.ref, c.timeout
+		if code := e.c.Run(context.Background(), o); code != out.ExitInfra {
+			t.Fatalf("run %q: exit %d, want 5; stderr %q", c.ref, code, e.stderr.String())
+		}
+		if !strings.Contains(e.stdout.String(), "\nnext: "+c.want+"\n") {
+			t.Errorf("run %q --timeout %s: stdout %q, want next: %s", c.ref, c.timeout, e.stdout.String(), c.want)
+		}
 	}
 }
