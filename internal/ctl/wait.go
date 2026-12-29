@@ -179,7 +179,7 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 	}
 	deadline := c.Clock.Now().Add(block)
 	cuts := 0
-	for {
+	for first := true; ; first = false {
 		groups := map[int][]*jobResult{}
 		var nums []int
 		for _, r := range res {
@@ -199,9 +199,11 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 		polled := false
 		for _, n := range nums {
 			// The time left is read again for every host: a slow one must not
-			// push the others past the deadline.
+			// push the others past the deadline. The first pass asks each of
+			// them all the same, or a short --block would only ever ask the
+			// first one.
 			rem := deadline.Sub(c.Clock.Now())
-			if polled && rem <= 0 {
+			if polled && !first && rem <= 0 {
 				break
 			}
 			hs := min(slice, rem)

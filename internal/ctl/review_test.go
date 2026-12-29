@@ -268,6 +268,24 @@ func TestWaitGoesOnWhenOneHostCannotBeUsed(t *testing.T) {
 	}
 }
 
+func TestWaitWithoutBlockAsksEveryHost(t *testing.T) {
+	e := newEnv(t, running(1), running(2))
+	b := "2-01JB0000000000000000000002"
+	seedHost(t, e, mineID, 1, "cs-1")
+	seedHost(t, e, b, 2, "cs-2")
+	e.api.waitFn = func(r runner.WaitRequest) ([]runner.JobStatus, error) {
+		e.clk.Advance(r.Slice)
+		state := "running"
+		if r.IDs[0] == b {
+			state = "succeeded"
+		}
+		return []runner.JobStatus{{Schema: 1, ID: r.IDs[0], State: state, HostID: "hid-1"}}, nil
+	}
+	if code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{mineID, b}, Any: true}); code != out.ExitOK {
+		t.Fatalf("exit %d, want 0: the job of gatehaul-2 has ended\n%s", code, e.stdout.String())
+	}
+}
+
 // Alone, the job has nothing to report: the error is the whole answer.
 func TestWaitForAJobOfAHostThatCannotBeUsed(t *testing.T) {
 	failed := running(1)
