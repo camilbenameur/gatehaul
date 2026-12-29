@@ -1,7 +1,9 @@
 package gate
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -61,6 +63,7 @@ func TestWrapRoundTrip(t *testing.T) {
 	run := func(cmd string) (kept string, code int) {
 		t.Helper()
 		c := exec.Command("bash", "-o", "pipefail", "-c", Wrap(cmd, nonce))
+		c.Env = append(os.Environ(), "GOCACHE="+t.TempDir()) // Wrap expires the test results of this cache
 		out, err := c.CombinedOutput()
 		if ee, ok := err.(*exec.ExitError); ok {
 			code = ee.ExitCode()
@@ -105,6 +108,50 @@ func TestWrapRoundTrip(t *testing.T) {
 			t.Fatal("a line with another nonce was taken for the report")
 		}
 	})
+}
+
+// TestWrapDoesNotReplayCachedGoTests: go test prints the result events of a
+// cached run again, and they look like those of tests that ran. A gate must run
+// them, or it stays green after what they check has broken.
+func TestWrapDoesNotReplayCachedGoTests(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the wrapper is a bash script for the host")
+	}
+	for _, tool := range []string{"bash", "go"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not on PATH", tool)
+		}
+	}
+	// The test needs a file outside its module, which go does not track.
+	dir, service := t.TempDir(), filepath.Join(t.TempDir(), "service")
+	for path, content := range map[string]string{
+		service:                         "up",
+		filepath.Join(dir, "go.mod"):    "module example.com/tiny\n\ngo 1.22\n",
+		filepath.Join(dir, "x_test.go"): "package tiny\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestService(t *testing.T) {\n\tif _, err := os.Stat(`" + service + "`); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(script string) (string, error) {
+		c := exec.Command("bash", "-o", "pipefail", "-c", script)
+		c.Dir, c.Env = dir, append(os.Environ(), "GOFLAGS=")
+		b, err := c.CombinedOutput()
+		return string(b), err
+	}
+	cmd := DefaultCommand(ParserGoTestJSON)
+	if text, err := run(Wrap(cmd, nonce)); err != nil {
+		t.Fatalf("first gate: %v\n%s", err, text)
+	}
+	if err := os.Remove(service); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := run(cmd); err != nil || !strings.Contains(text, "(cached)") {
+		t.Fatalf("go test alone was expected to replay its cached result: %v\n%s", err, text)
+	}
+	if text, err := run(Wrap(cmd, nonce)); err == nil {
+		t.Fatalf("the gate is green on a cached result:\n%s", text)
+	}
 }
 
 func TestDefaultCommand(t *testing.T) {
