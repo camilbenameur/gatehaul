@@ -1261,6 +1261,7 @@ job_exit() {
   if [ -d "$REPO" ]; then
     gitw -C "$REPO" update-ref -d "refs/gatehaul-jobs/$JID" >/dev/null 2>&1 || true
   fi
+  rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock"
 }
 
 # finish_early STATE KIND STAGE REASON: the job ends before its command ran.
@@ -1307,7 +1308,15 @@ wait_turn() {
   done
 }
 
+# reset_worktree: returns 1 when the worktree has to be made again.
 reset_worktree() {
+  local flagged
+  # git never looks at a file that a command marked skip-worktree or
+  # assume-unchanged: neither the reset nor the checkout would restore it.
+  flagged=$(gitw -C "$WT" ls-files -v 2>/dev/null | grep -m1 '^[a-zS] ') || true
+  if [ -n "$flagged" ]; then
+    return 1
+  fi
   gitw -C "$WT" reset --hard --quiet >/dev/null 2>&1 || return 1
   gitw -C "$WT" clean -ffdx --quiet "${CLEAN_EXCLUDES[@]}" >/dev/null 2>&1 || return 1
 }
@@ -1374,11 +1383,11 @@ record_untracked() {
   } >"$JD/pre-ignored"
 }
 
-# patch_git ARGS: one git call of the patch computation. Nothing the command
-# left in the worktree's own git metadata (HEAD, index, config of the linked
-# worktree, a "core.worktree") is read: the repository is repo.git itself, the
-# work tree is $WT, and the index is a private file. The call gets what is left
-# of PATCH_DEADLINE. Runs in the subshell of compute_patch.
+# patch_git ARGS: one git call that looks at the work tree for the runner. What
+# the command left in the worktree's own git metadata (HEAD, index, config of the
+# linked worktree, a "core.worktree") is not read: the repository is repo.git
+# itself, the work tree is $WT, and the index is a private file. The call gets
+# what is left of PATCH_DEADLINE.
 patch_git() {
   local left=$((PATCH_DEADLINE - EPOCHSECONDS)) rc=0
   if [ "$left" -le 0 ]; then
@@ -1388,9 +1397,37 @@ patch_git() {
   GIT_INDEX_FILE=$JD/patch.idx gitw -C "$WT" --git-dir="$REPO" --work-tree="$WT" \
     -c core.fsmonitor=false -c core.autocrlf=false -c core.fileMode=true -c core.symlinks=true \
     -c core.splitIndex=false -c core.untrackedCache=false -c core.sparseCheckout=false \
+    -c core.trustctime=true -c core.checkStat=default -c core.ignoreStat=false -c core.safecrlf=false \
     -c diff.ignoreSubmodules=none -c diff.submodule=short -c color.ui=never "$@" || rc=$?
   GITW_WRAP=()
   return "$rc"
+}
+
+# record_tree: puts what the tracked files hold before the command in the private
+# index. That is not always what $JSHA holds: a file stored with CRLF although
+# .gitattributes asks for LF differs from its commit as soon as it is checked
+# out, which is not the work of the command. When git cannot read them all (a
+# file it cannot convert, a tree too big for PATCH_TIMEOUT_S), the index stays at
+# $JSHA. A submodule is recorded at the commit that $JSHA asks for: its directory
+# may still be where an earlier job left it, until the command updates it.
+record_tree() {
+  rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock"
+  PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
+  patch_git read-tree "$JSHA" || return 1
+  if ! patch_git add -u; then
+    rm -f -- "$JD/patch.idx.lock"
+    PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
+  fi
+  patch_git ls-tree -r -z "$JSHA" | { grep -z '^160000 ' || true; } | patch_git update-index -z --index-info || return 1
+}
+
+# tree_changed: true if a tracked file is no longer what record_tree saw,
+# whatever the command did to the worktree's own index or HEAD. A comparison that
+# fails counts as a change.
+tree_changed() {
+  PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
+  patch_git update-index -q --refresh >/dev/null 2>&1 || true
+  ! patch_git diff-files --quiet --ignore-submodules=untracked >/dev/null 2>&1
 }
 
 # compute_patch: the patch of the command against the verified commit $JSHA, in
@@ -1501,6 +1538,10 @@ job_main() {
     finish_early infra_failed infra worktree "cannot list the untracked files of the worktree"
   fi
 
+  if ! record_tree 2>"$JD/patch.err"; then
+    finish_early infra_failed infra worktree "cannot record the state of the worktree: $(patch_err_tail)"
+  fi
+
   # 5. started, then the command.
   exec 6>"$JD/state.lock"
   flock 6
@@ -1605,8 +1646,7 @@ job_main() {
 
   # 7. gen: the patch, then a clean worktree.
   TREE_DIRTY=false
-  ts=$(gitw -C "$WT" status --porcelain --untracked-files=no 2>/dev/null) || ts=
-  if [ -n "$ts" ]; then
+  if tree_changed; then
     TREE_DIRTY=true
   fi
   PATCH_FIELD=
@@ -1617,7 +1657,6 @@ job_main() {
     if [ -f "$JD/patch.tmp" ]; then
       pbytes=$(stat -c %s -- "$JD/patch.tmp") || pbytes=0
     fi
-    rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock"
     perr=$(patch_err_tail)
     if [ "$prc" -eq 0 ] && [ "$pbytes" -le "$MAX_PATCH_BYTES" ]; then
       mv -f -- "$JD/patch.tmp" "$JD/patch"
