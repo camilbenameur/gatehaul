@@ -190,10 +190,6 @@ func planUp(hosts []host.Host, o UpOptions) ([]int, *out.Error) {
 			missing = append(missing, i)
 		case unusable(h) != nil:
 			return nil, unusable(h)
-		case h.State == host.NotFound:
-			return nil, &out.Error{Code: out.CodeHostState,
-				Message: fmt.Sprintf("%s is still listed as %q: it is being deleted", h.DisplayName, h.RawState),
-				Fix:     "wait a minute until gh codespace list no longer shows it, then run gatehaul up again", Exit: out.ExitInfra}
 		}
 	}
 	if total := len(have) + len(missing); len(missing) > 0 && total > o.Max {

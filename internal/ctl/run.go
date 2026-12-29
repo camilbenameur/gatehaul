@@ -96,9 +96,12 @@ func (c *Controller) dispatch(ctx context.Context, o RunOptions, kind string, al
 			Fix: "gatehaul up", Exit: out.ExitInfra})
 	}
 	h, ok := pickHost(hosts, o.Host)
-	if !ok {
+	if !ok && o.Host > 0 {
 		return nil, c.fail(o.JSON, &out.Error{Code: out.CodeHostGone, Message: fmt.Sprintf("%s does not exist", host.DisplayName(o.Host)),
 			Fix: fmt.Sprintf("gatehaul up -n %d", o.Host), Exit: out.ExitInfra})
+	}
+	if !ok {
+		h = hosts[0] // no host can be used: say what is wrong with one of them
 	}
 	if e := unusable(h); e != nil {
 		return nil, c.fail(o.JSON, e)

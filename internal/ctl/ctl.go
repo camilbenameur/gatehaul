@@ -314,6 +314,10 @@ func unusable(h host.Host) *out.Error {
 		return &out.Error{Code: out.CodeHostState,
 			Message: fmt.Sprintf("codespace %s (%s) is in state %q, which gatehaul does not know", h.DisplayName, h.Name, h.RawState),
 			Fix:     "wait for it to settle (gh codespace list), or delete it: gh codespace delete -c " + h.Name, Exit: out.ExitInfra}
+	case host.NotFound:
+		return &out.Error{Code: out.CodeHostState,
+			Message: fmt.Sprintf("%s is still listed as %q: it is being deleted", h.DisplayName, h.RawState),
+			Fix:     "wait a minute until gh codespace list no longer shows it, then run gatehaul up again", Exit: out.ExitInfra}
 	}
 	return nil
 }
