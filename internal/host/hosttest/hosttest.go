@@ -93,6 +93,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"gen_patch_leaves_out_ignored_caches", scenarioGenIgnoredCache},
 		{"gen_patch_over_the_limit_fails", scenarioGenPatchTooLarge},
 		{"gen_patch_failure_has_a_reason", scenarioGenPatchReason},
+		{"gen_patch_leaves_out_files_that_are_not_normalised", scenarioGenNotNormalised},
 		{"refused_bundle_has_a_reason", scenarioRefusedBundle},
 		{"job_of_a_submit_still_at_work_is_queued", scenarioSubmitting},
 		{"full_disk_does_not_block_the_host", scenarioFullDisk},
@@ -1806,4 +1807,36 @@ func scenarioFullDiskNewHost(t *testing.T, b host.Backend) {
 	fullDisk(t, inj)
 	_, err := r.c.Probe(t.Context())
 	wantRemote(t, err, runner.ErrCodeDiskFull)
+}
+
+// scenarioGenNotNormalised: a file stored with CRLF under "eol=crlf" differs
+// from its commit as soon as it is checked out. The patch holds it only when the
+// command changed it, and applies to the commit.
+func scenarioGenNotNormalised(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	r.commit(".gitattributes", "*.bat text eol=crlf\n")
+	for name, content := range map[string]string{"w.bat": "echo w\r\n", "v.bat": "echo v\r\n", "[w].bat": "echo w\r\n"} {
+		// Not with "git add", which would normalise it.
+		file := filepath.Join(t.TempDir(), "script")
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git(t, r.repo, "update-index", "--add", "--cacheinfo", "100644,"+git(t, r.repo, "hash-object", "-w", "--no-filters", file)+","+name)
+	}
+	git(t, r.repo, "commit", "-q", "-m", "add the scripts")
+	sha := git(t, r.repo, "rev-parse", "HEAD")
+	req := r.genReq(`printf 'new\n' > c.txt; printf 'more\r\n' >> v.bat`, sha)
+	r.submit(req)
+	st := r.waitDone(req.ID)
+	wantState(t, st, "succeeded")
+
+	file := filepath.Join(t.TempDir(), "patch")
+	if err := os.WriteFile(file, r.patchBytes(st), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, r.repo, "read-tree", sha)
+	git(t, r.repo, "apply", "--cached", file)
+	if got := git(t, r.repo, "diff", "--cached", "--name-only", sha); got != "c.txt\nv.bat" {
+		t.Errorf("the patch changes %q, want c.txt and v.bat only", got)
+	}
 }

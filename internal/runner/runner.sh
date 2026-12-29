@@ -1430,26 +1430,41 @@ tree_changed() {
   ! patch_git diff-files --quiet --ignore-submodules=untracked >/dev/null 2>&1
 }
 
+# drop_unnormalised BASE: some files already differed from $JSHA in the tree BASE,
+# before the command (see record_tree). Those it left alone go back to what $JSHA
+# holds in the private index: they are not part of its patch.
+drop_unnormalised() {
+  patch_git diff-tree -r -z --name-only --no-renames "$JSHA" "$1" | sort -z >"$JD/patch.before" || return $?
+  patch_git diff --cached -z --name-only --no-renames --ignore-submodules=none "$1" -- | sort -z >"$JD/patch.changed" || return $?
+  comm -z -23 "$JD/patch.before" "$JD/patch.changed" >"$JD/patch.same" || return $?
+  if [ -s "$JD/patch.same" ]; then
+    patch_git --literal-pathspecs reset -q --pathspec-from-file="$JD/patch.same" --pathspec-file-nul "$JSHA" || return $?
+  fi
+}
+
 # compute_patch: the patch of the command against the verified commit $JSHA, in
 # $JD/patch.tmp, run in a subshell. HEAD and the index of the worktree are not
 # trusted (the command may have committed, reset or edited the index): the
-# private index starts from $JSHA and gets the whole work tree. Bounded in time
+# private index of record_tree gets the whole work tree. Bounded in time
 # (PATCH_TIMEOUT_S) and in size (ulimit -f, so that git cannot fill the disk).
 # git's stderr goes to patch.err. Returns git's status; 124 or 137 is the
 # timeout, 153 is SIGXFSZ (the size limit).
 compute_patch() {
-  local idx blocks
+  local idx blocks base
   ulimit -c 0 2>/dev/null || true
-  rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock" "$JD/patch.tmp"
+  rm -f -- "$JD/patch.idx.lock" "$JD/patch.tmp"
   : >"$JD/patch.err"
   PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
-  patch_git read-tree "$JSHA" 2>>"$JD/patch.err" || return $?
+  base=$(patch_git write-tree 2>>"$JD/patch.err") || return $?
   idx=$(stat -c %s -- "$JD/patch.idx") || return 1
   # ulimit -f counts 1024-byte blocks and applies to every file git writes: the
   # index (as big as the tree), loose objects and the patch itself.
   blocks=$(((2 * idx + 4 * MAX_PATCH_BYTES) / 1024 + 1))
   ulimit -f "$blocks" 2>/dev/null || true
   patch_git -c core.excludesFile="$JD/pre-ignored" add -A --pathspec-from-file="$JD/patch.spec" --pathspec-file-nul 2>>"$JD/patch.err" || return $?
+  if [ "$base" != "$(patch_git rev-parse --verify --quiet "$JSHA^{tree}")" ]; then
+    drop_unnormalised "$base" 2>>"$JD/patch.err" || return $?
+  fi
   patch_git diff --cached --binary --full-index --no-ext-diff --no-textconv --no-renames \
     --no-color --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ "$JSHA" -- \
     >"$JD/patch.tmp" 2>>"$JD/patch.err" || return $?
