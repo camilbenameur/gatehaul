@@ -80,6 +80,9 @@ type StatusReport struct {
 	Reason      string `json:"reason,omitempty"`
 	Code        string `json:"code,omitempty"`
 	Next        string `json:"next,omitempty"`
+
+	// Gate is the stored verdict of a gate job whose command succeeded.
+	Gate *GateReport `json:"gate,omitempty"`
 }
 
 // cmdShown is how much of a command status prints.
@@ -299,6 +302,15 @@ func (c *Controller) jobStatus(ctx context.Context, o StatusOptions) int {
 			}
 		}
 	}
+	if d.Gate != nil && r.done && r.state == job.Succeeded {
+		// Only read: gate and wait compute the verdict, which moves the ratchet.
+		var v GateReport
+		if ok, err := c.Cache.LoadVerdict(d.ID, &v); err == nil && ok {
+			r.verdict = &v
+		} else {
+			note = "the command succeeded, but the gate has no verdict yet: it is not green"
+		}
+	}
 	rep := c.statusReport(r, checked, note)
 	if o.JSON {
 		if err := out.WriteJSON(c.Stdout, rep); err != nil {
@@ -334,23 +346,30 @@ func (c *Controller) pollOnce(ctx context.Context, h host.Host, d job.Dispatch) 
 }
 
 // statusReport builds the report of one job, with the command left to run:
-// wait while it has not ended, log when it failed, apply for a gen job whose
-// patch is not in the working tree yet, the command again when its host is
-// gone.
+// wait while it has not ended or its gate has no verdict, log when it failed or
+// its gate is a false green, apply for a gen job whose patch is not in the
+// working tree yet, the command again when its host is gone.
 func (c *Controller) statusReport(r *jobResult, checked bool, note string) StatusReport {
 	st := r.status
 	rep := StatusReport{
 		ID: r.d.ID, State: string(r.state), Checked: checked, Note: note, Host: r.d.Host, Ref: r.d.Ref, SHA: r.d.SHA,
 		Kind: r.d.Kind, Dir: r.d.Dir, Cmd: r.d.Cmd, QueuePos: st.QueuePos, StartedAt: st.StartedAt, EndedAt: st.EndedAt,
 		CommandExit: st.ExitCode, FailureKind: st.FailureKind, Stage: st.Stage, Reason: r.reason(), Code: string(r.code),
+		Gate: r.verdict,
+	}
+	falseGreen := r.verdict != nil && r.verdict.Exit != out.ExitOK
+	if falseGreen {
+		rep.FailureKind, rep.Stage, rep.Reason, rep.Code = job.KindGate, stageVerdict, r.verdict.Reason, string(r.verdict.Code)
 	}
 	switch {
 	case r.code == out.CodeHostGone, r.code == out.CodeHostReplaced:
 		rep.Next = rerun(c.Self, r.d)
 	case !r.done:
 		rep.Next = c.command("wait", r.d.ID)
-	case r.state != job.Succeeded:
+	case r.state != job.Succeeded, falseGreen:
 		rep.Next = c.command("log", r.d.ID)
+	case r.d.Gate != nil && r.verdict == nil:
+		rep.Next = c.command("wait", r.d.ID)
 	case r.d.Kind == runner.KindGen && st.PatchSize > 0:
 		if _, ok, err := c.Cache.LoadApplied(r.d.ID); err == nil && !ok {
 			rep.Next = c.command("apply", r.d.ID)
@@ -375,17 +394,21 @@ func writeStatusText(w io.Writer, rep StatusReport) {
 	for _, kv := range [][2]string{
 		{"kind", rep.FailureKind}, {"stage", rep.Stage}, {"code", rep.Code}, {"reason", oneLine(rep.Reason)},
 	} {
-		if kv[1] != "" && (rep.State != string(job.Succeeded) || kv[0] == "code") {
+		if kv[1] != "" && rep.Gate == nil && (rep.State != string(job.Succeeded) || kv[0] == "code") {
 			f = append(f, kv[0]+"="+kv[1])
 		}
 	}
 	if len(f) > 0 {
 		fmt.Fprintf(w, "# %s\n", strings.Join(f, " "))
 	}
+	writeVerdictText(w, rep.Gate)
 	if rep.Note != "" {
 		fmt.Fprintf(w, "# %s\n", rep.Note)
 	}
 	if rep.Next != "" {
 		fmt.Fprintf(w, "next: %s\n", rep.Next)
+	}
+	if v := rep.Gate; v != nil && v.Exit != out.ExitOK {
+		fmt.Fprintf(w, "Fix: %s\n", v.Fix)
 	}
 }

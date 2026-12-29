@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/camilbenameur/gatehaul/internal/gate"
 	"github.com/camilbenameur/gatehaul/internal/host"
 	"github.com/camilbenameur/gatehaul/internal/job"
 	"github.com/camilbenameur/gatehaul/internal/out"
@@ -258,6 +259,61 @@ func TestStatusOfAGenJobWhosePatchIsNotApplied(t *testing.T) {
 	}
 	if !strings.HasSuffix(e.stdout.String(), "next: gatehaul apply "+mineID+"\n") {
 		t.Fatalf("stdout %q", e.stdout.String())
+	}
+}
+
+func TestStatusOfAGateShowsItsVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		verdict *GateReport
+		want    string // after the first line
+		code    string // in the JSON
+	}{
+		{"none yet", nil,
+			"# the command succeeded, but the gate has no verdict yet: it is not green\nnext: gatehaul wait " + mineID + "\n", ""},
+		{"false green", &GateReport{Verdict: "false_green", Exit: out.ExitFalseGreen, Code: out.CodeZeroTests, Reason: "no test was executed",
+			Fix: "run some", Parser: "go-test-json"},
+			"# kind=gate stage=verdict code=zero_tests reason=no test was executed\n" +
+				"gate: false_green: 0 executed (0 passed, 0 failed, 0 skipped) by go-test-json; ratchet 0\n" +
+				"next: gatehaul log " + mineID + "\nFix: run some\n", "zero_tests"},
+		{"green", &GateReport{Verdict: "green", Parser: "go-test-json", Executed: 3, Counts: gate.Counts{Passed: 3}, Ratchet: 2, RatchetAfter: 3},
+			"gate: green, 3 tests executed (3 passed, 0 skipped) by go-test-json; ratchet 2 -> 3\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			zero := 0
+			err := e.cache.SaveDispatch(job.Dispatch{ID: mineID, Repo: "o/r", Host: "gatehaul-1", HostNum: 1, Ref: "refs/heads/main",
+				Key: "main-abcdef", SHA: headSHA, Kind: runner.KindRun, Cmd: "make test", Fingerprint: "fp", Gate: &job.GateSpec{Parser: "auto"}})
+			if err == nil {
+				err = e.cache.SaveStatus(runner.JobStatus{Schema: 1, ID: mineID, State: "succeeded", ExitCode: &zero, Stage: "command"})
+			}
+			if err == nil && tc.verdict != nil {
+				err = e.cache.SaveVerdict(mineID, tc.verdict)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code := e.c.Status(context.Background(), StatusOptions{ID: mineID}); code != out.ExitOK {
+				t.Fatalf("exit %d; stderr %q", code, e.stderr.String())
+			}
+			if want := "job=" + mineID + " state=succeeded host=gatehaul-1 ref=main exit_code=0\n" + tc.want; e.stdout.String() != want {
+				t.Errorf("stdout:\n%s\nwant:\n%s", e.stdout.String(), want)
+			}
+			e.stdout.Reset()
+			e.c.Status(context.Background(), StatusOptions{ID: mineID, JSON: true})
+			var rep struct {
+				State, Code string
+				Gate        *GateReport
+			}
+			decode(t, e.stdout, &rep)
+			if (rep.Gate == nil) != (tc.verdict == nil) || rep.Code != tc.code || rep.State != "succeeded" {
+				t.Errorf("report %+v", rep)
+			}
+			var v GateReport
+			if ok, err := e.cache.LoadVerdict(mineID, &v); err != nil || ok != (tc.verdict != nil) || len(e.git.Calls()) != 0 {
+				t.Errorf("status is read-only: verdict stored %v (%v), git calls %v", ok, err, e.git.Calls())
+			}
+		})
 	}
 }
 

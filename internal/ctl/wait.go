@@ -492,7 +492,7 @@ func (c *Controller) report(rs []*jobResult, any, asJSON bool) int {
 func writeJobText(w io.Writer, r *jobResult, self string) {
 	fmt.Fprintf(w, "job=%s state=%s exit=%d\n", r.d.ID, r.state, r.exit())
 	writePatchText(w, r)
-	writeVerdictText(w, r)
+	writeVerdictText(w, r.verdict)
 	if r.state != job.Succeeded || r.code != "" {
 		var f []string
 		for _, kv := range [][2]string{
