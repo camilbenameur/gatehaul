@@ -186,7 +186,9 @@ The patch comes from a host that runs code written by an agent: it is **hostile 
    - Unicode case collisions and file/directory conflicts refused, by querying git directory by directory rather than listing the whole tree;
    - LFS pointers refused; caps per file (16 MiB), in total (64 MiB) and in number of files (2000), applied to new blobs only;
    - binary file detected by a NUL byte in the first 8000 bytes (flagged, not refused).
-5. **Sensitive paths**, compared in normalised form (case folded, ignorable characters removed): `gatehaul.toml`, `.claude/**`, `.codex/**`, `CLAUDE.md`, `AGENTS.md`, `.github/workflows/**`, `.githooks/**`, `.husky/**`, `Makefile`, `package.json`, `*.sh`, `.envrc`, `.gitattributes`, `.gitmodules`. They are listed in `sensitive_paths`. `gatehaul.toml`, workflows and hooks are **refused** without `--allow-sensitive`.
+5. **Sensitive paths**, compared in normalised form (case folded, ignorable characters removed). Two levels, both listed in `sensitive_paths`:
+   - **refused** without `--allow-sensitive`, because something on the laptop or in CI can run them before anyone reads the diff: `gatehaul.toml`, `.claude/**`, `.codex/**`, `.github/workflows/**`, `.github/actions/**`, `.githooks/**`, `.husky/**`, `.pre-commit-config.yaml`, the lefthook files (`lefthook.*` and `lefthook-local.*` in yml, yaml, toml, json or jsonc, and any name that starts with `.lefthook`) and the directory of the work tree that the clone's `core.hooksPath` names;
+   - **listed only**: `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.vscode/**`, `.cursor/**`, `.devcontainer/**`, `Makefile`, `package.json`, `*.sh`, `.envrc`, `.gitattributes`, `.gitmodules`.
 6. All problems are listed, never only the first. A refused patch exits with code 6, `patch_refused` and the list; nothing is applied.
 
 **Application:**

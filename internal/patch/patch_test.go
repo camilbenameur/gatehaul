@@ -738,3 +738,25 @@ func TestApplyReportsAnExistingFile(t *testing.T) {
 		t.Fatalf("err = %v, want an *ApplyError naming new.txt", err)
 	}
 }
+
+func TestCheckRefusesTheHooksDirectoryOfTheClone(t *testing.T) {
+	f := newFixture(t)
+	patch := f.edit(func(work string) {
+		writeFile(t, work, "tools/hooks/pre-commit", "#!/bin/true\n")
+	})
+	f.mustBeOK(patch, Options{})
+
+	// Git's spelling of the top level: the temporary directory of a Windows
+	// runner may be given by its 8.3 name.
+	top := strings.TrimSpace(runGit(t, f.repo, nil, "", "rev-parse", "--show-toplevel"))
+	for _, path := range []string{"tools/hooks", top + "/tools/hooks"} {
+		runGit(t, f.repo, nil, "", "config", "core.hooksPath", path)
+		requireProblem(t, f.check(patch, Options{}), "tools/hooks/pre-commit", ReasonSensitive)
+		f.mustBeOK(patch, Options{AllowSensitive: true})
+	}
+	// A directory outside the work tree, or no directory, refuses nothing.
+	for _, path := range []string{t.TempDir(), ""} {
+		runGit(t, f.repo, nil, "", "config", "core.hooksPath", path)
+		f.mustBeOK(patch, Options{})
+	}
+}

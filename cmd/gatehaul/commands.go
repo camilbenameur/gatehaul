@@ -107,7 +107,7 @@ func cmdRun(ctx context.Context, name string, args []string, stdout, stderr io.W
 	var allowSensitive *bool
 	synopsis := "gatehaul run [<ref>] [--host N] [--prio P] [--timeout D] [--block D] [--cd DIR] [--json] -- <cmd>"
 	if name == "gen" {
-		allowSensitive = fs.Bool("allow-sensitive", false, "apply a patch that touches sensitive paths (gatehaul.toml, workflows, hooks)")
+		allowSensitive = fs.Bool("allow-sensitive", false, "apply a patch that touches refused paths (gatehaul.toml, CI workflows and actions, git hooks, agent settings)")
 		synopsis = "gatehaul gen [<ref>] [--host N] [--prio P] [--timeout D] [--block D] [--cd DIR] [--allow-sensitive] [--json] -- <cmd>"
 	}
 	before, after, found := splitDash(args)
@@ -176,7 +176,7 @@ func cmdGate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func cmdApply(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs, c := newFlags("apply", stderr)
-	allowSensitive := fs.Bool("allow-sensitive", false, "apply a patch that touches sensitive paths (gatehaul.toml, workflows, hooks)")
+	allowSensitive := fs.Bool("allow-sensitive", false, "apply a patch that touches refused paths (gatehaul.toml, CI workflows and actions, git hooks, agent settings)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return flagExit(err)

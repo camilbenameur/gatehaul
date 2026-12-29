@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -94,6 +95,41 @@ func topLevel(ctx context.Context, r ghx.Runner, dir string, worktree bool) (str
 		return "", errors.New("patch: git did not print the top level of the work tree")
 	}
 	return top, nil
+}
+
+// hooksDir returns the directory of the work tree that the clone's
+// core.hooksPath names, normalised and relative to top: "." for top itself,
+// "" when it is not set or points outside the work tree. It asks git without
+// gitCmd, which overrides core.hooksPath.
+func hooksDir(ctx context.Context, r ghx.Runner, top string) (string, error) {
+	res, err := r.Run(ctx, []string{"git", "-C", top, "config", "--get", "core.hooksPath"}, nil, gitTimeout)
+	if err != nil {
+		return "", fmt.Errorf("patch: git config: %w", err)
+	}
+	// Exit 1 means unset, and an empty value names no directory.
+	if res.ExitCode == 1 || (res.OK() && strings.TrimSpace(string(res.Stdout)) == "") {
+		return "", nil
+	}
+	if !res.OK() {
+		return "", fmt.Errorf("patch: git config: exit %d: %s", res.ExitCode, oneLine(res.Stderr))
+	}
+	// Git expands "~" and resolves symbolic links, as for the top level.
+	res, err = r.Run(ctx, []string{"git", "-C", top, "rev-parse", "--path-format=absolute", "--git-path", "hooks"}, nil, gitTimeout)
+	if err != nil {
+		return "", fmt.Errorf("patch: git rev-parse: %w", err)
+	}
+	if !res.OK() {
+		return "", fmt.Errorf("patch: git rev-parse: exit %d: %s", res.ExitCode, oneLine(res.Stderr))
+	}
+	rel, err := filepath.Rel(filepath.FromSlash(top), filepath.FromSlash(strings.TrimRight(string(res.Stdout), "\r\n")))
+	if err != nil {
+		return "", nil // another drive on Windows
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", nil
+	}
+	return normName(rel), nil
 }
 
 // oneLine turns command output into a single line that is safe to print: runs

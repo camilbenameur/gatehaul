@@ -28,7 +28,7 @@ const patchTimeout = 5 * time.Minute
 var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // GenOptions configures Gen: the options of Run, and whether the sanitiser
-// lets the patch touch sensitive paths (gatehaul.toml, workflows, hooks).
+// lets the patch touch the paths that are otherwise refused (docs/SPEC.md §7).
 type GenOptions struct {
 	RunOptions
 	AllowSensitive bool
