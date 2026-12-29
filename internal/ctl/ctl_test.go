@@ -587,6 +587,27 @@ func TestUpWithoutTerminalAndWithoutYes(t *testing.T) {
 	}
 }
 
+func TestUpKeepsTheDevcontainerPath(t *testing.T) {
+	o := UpOptions{N: 1, Max: 3, Machine: "basicLinux32gb", DevcontainerPath: ".devcontainer/my api/devcontainer.json", JSON: true}
+	e := newEnv(t)
+	if code := e.c.Up(context.Background(), o); code != out.ExitInfra {
+		t.Fatalf("exit %d, want 5", code)
+	}
+	var v struct{ Fix string }
+	decode(t, e.stderr, &v)
+	if v.Fix != "gatehaul up -n 1 --yes --machine basicLinux32gb --devcontainer-path '.devcontainer/my api/devcontainer.json' --max 3" {
+		t.Errorf("fix = %q", v.Fix)
+	}
+
+	o.Yes = true
+	if code := e.c.Up(context.Background(), o); code != out.ExitOK || len(e.be.created) != 1 {
+		t.Fatalf("exit %d, created %v", code, e.be.created)
+	}
+	if got := e.be.created[0].DevcontainerPath; got != o.DevcontainerPath {
+		t.Errorf("devcontainer path = %q, want %q", got, o.DevcontainerPath)
+	}
+}
+
 func TestUpDryRun(t *testing.T) {
 	e := newEnv(t, running(1))
 	if code := e.c.Up(context.Background(), UpOptions{N: 2, Max: 2, DryRun: true}); code != out.ExitOK {

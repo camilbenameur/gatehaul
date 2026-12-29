@@ -287,6 +287,7 @@ func cmdUp(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs, c := newFlags("up", stderr)
 	n := fs.Int("n", 1, "how many gatehaul-<i> codespaces should exist")
 	machine := fs.String("machine", "", "codespace machine type (default: the smallest allowed)")
+	devcontainer := fs.String("devcontainer-path", "", "devcontainer.json to use, when the repository has several or one outside the default path")
 	max := fs.Int("max", ctl.DefaultMaxHosts, "never go above this many gatehaul-* codespaces")
 	yes := fs.Bool("yes", false, "do not ask for confirmation")
 	dry := fs.Bool("dry-run", false, "print the plan and create nothing")
@@ -294,7 +295,7 @@ func cmdUp(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return flagExit(err)
 	}
-	const synopsis = "gatehaul up [-n 1] [--machine M] [--max 2] [--yes] [--dry-run] [--json]"
+	const synopsis = "gatehaul up [-n 1] [--machine M] [--devcontainer-path P] [--max 2] [--yes] [--dry-run] [--json]"
 	if len(pos) > 0 {
 		return usageFail(stderr, *c.json, "unexpected argument "+pos[0], synopsis)
 	}
@@ -305,7 +306,7 @@ func cmdUp(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if ctrl == nil {
 		return code
 	}
-	return ctrl.Up(ctx, ctl.UpOptions{N: *n, Machine: *machine, Max: *max, Yes: *yes, DryRun: *dry, JSON: *c.json})
+	return ctrl.Up(ctx, ctl.UpOptions{N: *n, Machine: *machine, DevcontainerPath: *devcontainer, Max: *max, Yes: *yes, DryRun: *dry, JSON: *c.json})
 }
 
 func cmdDown(ctx context.Context, args []string, stdout, stderr io.Writer) int {

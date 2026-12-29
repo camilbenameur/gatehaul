@@ -75,6 +75,9 @@ func TestControllerCommandsRejectBadInvocations(t *testing.T) {
 			t.Errorf("%v: code %d, stderr %q", args, code, stderr)
 		}
 	}
+	if _, _, stderr := call("up", "--devcontainer-path", "p", "-n", "0"); !strings.Contains(stderr, "-n and --max must be at least 1") {
+		t.Errorf("up --devcontainer-path: stderr %q", stderr)
+	}
 	if code, _, _ := call("run", "--no-such-flag", "--", "true"); code != out.ExitUsage {
 		t.Errorf("unknown flag: code %d", code)
 	}
