@@ -109,6 +109,8 @@ func TestScriptSharesTheContractsLimitsAndPatterns(t *testing.T) {
 		fmt.Sprintf("MAX_WAIT_S=%d", int(runner.MaxWaitSlice/time.Second)),
 		"MAX_PROBE_JOBS=" + strconv.Itoa(runner.MaxProbeJobs),
 		"PROBE_CMD_BYTES=" + strconv.Itoa(runner.ProbeCmdBytes),
+		fmt.Sprintf("get_uint timeout_s 0 %d\n", int(runner.MaxJobTimeout/time.Second)),
+		fmt.Sprintf("get_uint tail_lines 0 %d\n", runner.MaxTailLines),
 		"'" + runner.IDPattern.String() + "'",
 		"'" + runner.KeyPattern.String() + "'",
 		"'" + runner.SHAPattern.String() + "'",

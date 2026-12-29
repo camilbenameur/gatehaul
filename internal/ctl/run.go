@@ -57,8 +57,9 @@ func (c *Controller) dispatch(ctx context.Context, o RunOptions, kind string, al
 	if o.Prio < 0 || o.Prio > 9 {
 		return nil, c.fail(o.JSON, usageError("--prio must be between 0 and 9", verb+" --prio 5 -- <cmd>"))
 	}
-	if o.Timeout <= 0 || o.Block < 0 {
-		return nil, c.fail(o.JSON, usageError("--timeout must be positive and --block must not be negative", verb+" --timeout 30m --block 5m -- <cmd>"))
+	if o.Timeout < time.Second || o.Timeout > runner.MaxJobTimeout || o.Block < 0 {
+		return nil, c.fail(o.JSON, usageError(fmt.Sprintf("--timeout must be between 1s and %.0fh, and --block must not be negative", runner.MaxJobTimeout.Hours()),
+			verb+" --timeout 30m --block 5m -- <cmd>"))
 	}
 
 	sha, fullRef, e := c.commit(ctx, o.Ref)

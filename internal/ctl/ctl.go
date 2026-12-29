@@ -228,6 +228,10 @@ func runnerError(err error, h host.Host) *out.Error {
 			Fix: "gatehaul doctor, then retry (a stopped codespace can take up to 3 minutes to wake)", Exit: out.ExitInfra}
 	case errors.As(err, &re):
 		switch re.Code {
+		case runner.ErrCodeBadRequest:
+			// What was asked is wrong, not the host: nothing to repair there.
+			return usageError(fmt.Sprintf("%s refused the request: %s", h.DisplayName, re.Message),
+				"check the options of the command (gatehaul help); if they are right, update gatehaul")
 		case runner.ErrCodeMissingTool:
 			return &out.Error{Code: out.CodeMissingTool, Message: fmt.Sprintf("%s: %s", h.DisplayName, re.Message),
 				Fix: installFix(h), Exit: out.ExitInfra}

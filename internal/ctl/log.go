@@ -36,6 +36,9 @@ func (c *Controller) Log(ctx context.Context, o LogOptions) int {
 	if o.Since < 0 || o.Tail < 0 {
 		return c.fail(o.JSON, usageError("--since and --tail must not be negative", "gatehaul log --since 0"))
 	}
+	if o.Tail > runner.MaxTailLines {
+		return c.fail(o.JSON, usageError(fmt.Sprintf("--tail must be at most %d", runner.MaxTailLines), "gatehaul log --tail 1000"))
+	}
 	var d job.Dispatch
 	if o.ID == "" {
 		sha, _, e := c.commit(ctx, "")
@@ -76,7 +79,11 @@ func (c *Controller) Log(ctx context.Context, o LogOptions) int {
 		if remoteCode(err) == runner.ErrCodeUnknownJob {
 			return c.fail(o.JSON, c.unknownLog(ctx, h, d))
 		}
-		return c.fail(o.JSON, runnerError(err, h))
+		oe := runnerError(err, h)
+		if remoteCode(err) == runner.ErrCodeBadRequest && o.Grep != "" {
+			oe.Fix = "--grep takes an extended regular expression, as grep -E does; escape a literal parenthesis or bracket: " + c.command("log", d.ID, "--grep", `'foo\('`)
+		}
+		return c.fail(o.JSON, oe)
 	}
 	data, derr := base64.StdEncoding.DecodeString(chunk.DataB64)
 	if derr != nil {

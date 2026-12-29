@@ -77,6 +77,8 @@ const (
 	MaxLogFile     = 16 << 20         // a job that writes more than this is stopped (failed, truncated)
 	MaxProbeJobs   = 50               // probe lists at most this many queued jobs
 	ProbeCmdBytes  = 512              // and the first bytes of each one's command
+	MaxJobTimeout  = 24 * time.Hour   // the runner refuses a longer --timeout
+	MaxTailLines   = 100000           // and more lines of tail in one log call
 )
 
 // IDPattern is a job id: the host number, then a ULID (Crockford base32).
