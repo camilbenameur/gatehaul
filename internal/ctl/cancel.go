@@ -189,6 +189,9 @@ func (c *Controller) cancelReport(r *jobResult, cancelled bool, note string, asJ
 		rep.Exit, rep.Next = out.ExitRunning, c.command("cancel", r.d.ID)
 		rep.Note = "the host did not stop the job in time; it is still " + string(r.state)
 	case r.state == job.Cancelled:
+	case r.code == out.CodeHostGone, r.code == out.CodeHostReplaced:
+		// The job died with its host. Its next command starts it again, which
+		// is not what someone who cancels it wants.
 	default:
 		rep.Next = r.next(c.Self)
 	}

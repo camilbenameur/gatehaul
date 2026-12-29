@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/camilbenameur/gatehaul/internal/host"
 	"github.com/camilbenameur/gatehaul/internal/job"
 	"github.com/camilbenameur/gatehaul/internal/out"
 	"github.com/camilbenameur/gatehaul/internal/runner"
@@ -279,7 +280,7 @@ func TestCancelOnAGoneOrRecreatedHostRecordsTheJobAsLost(t *testing.T) {
 	var rep CancelReport
 	code := gone.c.Cancel(context.Background(), CancelOptions{ID: mineID, JSON: true})
 	decode(t, gone.stdout, &rep)
-	if code != out.ExitOK || rep.State != "lost" || rep.Code != "host_gone" {
+	if code != out.ExitOK || rep.State != "lost" || rep.Code != "host_gone" || rep.Next != "" {
 		t.Fatalf("gone: exit %d, report %+v", code, rep)
 	}
 	h := running(1)
@@ -288,5 +289,24 @@ func TestCancelOnAGoneOrRecreatedHostRecordsTheJobAsLost(t *testing.T) {
 	seedHost(t, replaced, mineID, 1, "cs-old")
 	if code := replaced.c.Cancel(context.Background(), CancelOptions{ID: mineID}); code != out.ExitOK || !strings.Contains(replaced.stdout.String(), "state=lost") || !strings.Contains(replaced.stdout.String(), "code=host_replaced") {
 		t.Fatalf("recreated: exit %d, stdout %q", code, replaced.stdout.String())
+	}
+}
+
+func TestCancelNeverSuggestsToRunTheCommandAgain(t *testing.T) {
+	recreated := running(1)
+	recreated.Name = "cs-new"
+	for name, hosts := range map[string][]host.Host{"gone": nil, "recreated": {recreated}} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, hosts...)
+			seedHost(t, e, mineID, 1, "cs-old")
+			for range 2 { // the second call finds the job recorded lost
+				if code := e.c.Cancel(context.Background(), CancelOptions{ID: mineID}); code != out.ExitOK {
+					t.Fatalf("exit %d, stderr %q", code, e.stderr.String())
+				}
+			}
+			if s := e.stdout.String(); strings.Count(s, "state=lost") != 2 || strings.Contains(s, "next:") {
+				t.Errorf("stdout %q", s)
+			}
+		})
 	}
 }
