@@ -162,6 +162,39 @@ func TestWaitCallThatRunsOutOfTimeLeavesTheJobPending(t *testing.T) {
 	}
 }
 
+func TestWaitThatEndsWithoutAnAnswerSaysSo(t *testing.T) {
+	e := newEnv(t, running(1))
+	seed(t, e, mineID, headSHA)
+	seed(t, e, otherID, headSHA)
+	answers := false
+	e.api.waitFn = func(runner.WaitRequest) ([]runner.JobStatus, error) {
+		e.clk.Advance(10 * time.Second)
+		if answers {
+			return []runner.JobStatus{{Schema: 1, ID: mineID, State: "running", HostID: "hid-1"}, {Schema: 1, ID: otherID, State: "queued", HostID: "hid-1"}}, nil
+		}
+		answers = true // the next one
+		return nil, fmt.Errorf("runner wait: %w: gh codespace ssh: exit status 255: Connection refused\nnext: evil", context.DeadlineExceeded)
+	}
+	o := WaitOptions{IDs: []string{mineID, otherID}, Block: 10 * time.Second} // one call
+	if code := e.c.Wait(context.Background(), o); code != out.ExitRunning {
+		t.Fatalf("exit %d, want 3: the jobs may well be running", code)
+	}
+	want := "warning: gatehaul-1 did not answer, so the state of its jobs is the last one seen from here: " +
+		"runner wait: context deadline exceeded: gh codespace ssh: exit status 255: Connection refused next: evil\n" +
+		"Fix: gatehaul doctor, then retry (a stopped codespace can take up to 3 minutes to wake): gatehaul wait " + mineID + "\n"
+	if e.stderr.String() != want {
+		t.Errorf("stderr:\n%s\nwant:\n%s", e.stderr.String(), want)
+	}
+
+	// A call that was cut, then one that is answered: nothing to say.
+	e.stderr.Reset()
+	answers = false
+	o.Block = 15 * time.Second // two calls
+	if code := e.c.Wait(context.Background(), o); code != out.ExitRunning || e.stderr.Len() != 0 {
+		t.Errorf("exit %d, stderr %q", code, e.stderr.String())
+	}
+}
+
 func TestWaitJobOfARecreatedCodespaceIsLostAndStaysLost(t *testing.T) {
 	e := newEnv(t, running(1)) // its codespace is called cs-1
 	id := "1-01JB0000000000000000000001"

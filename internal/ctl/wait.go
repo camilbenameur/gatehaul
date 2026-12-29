@@ -32,6 +32,10 @@ type jobResult struct {
 	// err says why the job could not be followed: its host cannot be used, or
 	// does not know it.
 	err *out.Error
+
+	// unanswered is why the last call about the job got no answer, nil after
+	// one. That is no failure: the job is still pending.
+	unanswered error
 }
 
 // open reports whether the job is still to be followed in this call.
@@ -248,6 +252,7 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 			}
 		}
 		if satisfied(res, all) || countOpen(res) == 0 || !c.Clock.Now().Before(deadline) {
+			c.warnUnanswered(res)
 			return followed(res)
 		}
 		if !finished {
@@ -266,6 +271,23 @@ func followed(rs []*jobResult) ([]*jobResult, *out.Error) {
 		}
 	}
 	return nil, rs[0].err
+}
+
+// warnUnanswered names the hosts whose last call was not answered. The state
+// reported for their jobs is an old one, and nothing else tells such a wait
+// from that of a job that runs.
+func (c *Controller) warnUnanswered(rs []*jobResult) {
+	warned := map[int]bool{}
+	for _, r := range rs {
+		if !r.open() || r.unanswered == nil || warned[r.d.HostNum] {
+			continue
+		}
+		warned[r.d.HostNum] = true
+		w := out.Warn("host", out.CodeHostUnreachable,
+			fmt.Sprintf("%s did not answer, so the state of its jobs is the last one seen from here: %s", r.d.Host, oneLine(r.unanswered.Error())),
+			"gatehaul doctor, then retry (a stopped codespace can take up to 3 minutes to wake): "+c.command("wait", r.d.ID))
+		fmt.Fprintf(c.Stderr, "warning: %s\nFix: %s\n", w.Message, w.Fix)
+	}
 }
 
 func countOpen(rs []*jobResult) int {
@@ -307,6 +329,9 @@ func (c *Controller) waitGroup(ctx context.Context, h host.Host, rs []*jobResult
 	cctx, cancel := context.WithTimeout(ctx, slice+callMargin)
 	defer cancel()
 	sts, err := c.API(h).Wait(cctx, runner.WaitRequest{IDs: ids, Slice: slice, All: all, TailBytes: tailBytes})
+	for _, r := range rs {
+		r.unanswered = err // only used when the jobs are left pending
+	}
 	if err != nil {
 		switch {
 		case ctx.Err() != nil:
