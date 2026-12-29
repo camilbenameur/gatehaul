@@ -121,6 +121,24 @@ func TestSkillKeepsBuildsFromSource(t *testing.T) {
 	}
 }
 
+// TestProvenanceConditionIsStated: with a gh that has no "attestation" command
+// the installer checks the checksum alone, so the README must not promise more.
+func TestProvenanceConditionIsStated(t *testing.T) {
+	promises := 0
+	for i, line := range strings.Split(string(readRepoFile(t, "README.md")), "\n") {
+		if !strings.Contains(line, "install") || !strings.Contains(line, "build provenance") {
+			continue
+		}
+		promises++
+		if !strings.Contains(line, "when your `gh` can") {
+			t.Errorf("README.md:%d promises the check of the build provenance without its condition: %s", i+1, line)
+		}
+	}
+	if promises == 0 {
+		t.Error("README.md no longer says what the installer checks")
+	}
+}
+
 // TestIdleShutdownIsStated: a job outlives the agent only until GitHub stops an
 // idle codespace, and the reader must learn it where the promise is made.
 func TestIdleShutdownIsStated(t *testing.T) {
