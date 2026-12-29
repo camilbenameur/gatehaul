@@ -68,7 +68,6 @@ SUB=
 RESPONDED=0
 COMMITTED=0
 SUBMIT_JD=
-TMPD=
 UNRESOLVED=0
 RECONCILED=()
 JPIDS=()
@@ -130,9 +129,6 @@ die() {
 
 # shellcheck disable=SC2317,SC2329 # installed with "trap on_exit EXIT" in main
 on_exit() {
-  if [ -n "$TMPD" ]; then
-    rm -rf -- "$TMPD"
-  fi
   if [ "$COMMITTED" = 0 ] && [ -n "$SUBMIT_JD" ]; then
     rm -rf -- "$SUBMIT_JD"
   fi
@@ -965,9 +961,68 @@ cmd_wait() {
 
 # ------------------------------------------------------------------ log
 
+# The part of the log that a call reads: LOG_LEN bytes of LOG_FILE after the
+# first LOG_START. A log only grows, so every read of it gives the same bytes,
+# and nothing is copied to the disk, which may be full.
+LOG_FILE=
+LOG_START=0
+LOG_LEN=0
+LOG_PAT=
+
+# Whoever has read enough closes the pipe early: that is not an error.
+log_range() {
+  if [ "$LOG_LEN" -gt 0 ]; then
+    tail -c "+$((LOG_START + 1))" -- "$LOG_FILE" | head -c "$LOG_LEN" || true
+  fi
+}
+
+# log_matches GREP_OPTIONS: the lines of that part that match LOG_PAT (base64).
+# Returns the status of grep, or that of a pipe closed early.
+log_matches() {
+  log_range | grep -a -E "$@" -f <(printf '%s' "$LOG_PAT" | base64 -d)
+}
+
+# grep_first MAX: the first matches that fit in MAX bytes, base64 in REPLY.
+# Returns 1 when some are left out, with CURSOR where the next one starts.
+grep_first() {
+  local n
+  n=$(log_matches | head -c "$(($1 + 1))" | wc -c) || true
+  if [ "$n" -le "$1" ]; then
+    REPLY=$(log_matches | base64 -w0) || true
+    return 0
+  fi
+  n=$(log_matches | head -c "$1" | wc -l) || true
+  CURSOR=$(log_matches -b -m "$((n + 1))" | tail -n 1 | head -c 20 | cut -d: -f1) || true
+  CURSOR=$((LOG_START + CURSOR))
+  if [ "$n" -gt 0 ]; then
+    REPLY=$(log_matches -m "$n" | base64 -w0) || true
+  else
+    # One line longer than an answer: its first bytes now, the rest next time.
+    REPLY=$(log_matches -m 1 | head -c "$1" | base64 -w0) || true
+    CURSOR=$((CURSOR + $1))
+  fi
+  return 1
+}
+
+# grep_last LINES MAX: the last LINES matches, less the first ones when they do
+# not all fit in MAX bytes, base64 in REPLY.
+grep_last() {
+  local n
+  n=$(log_matches | tail -n "$1" | tail -c "$(($2 + 1))" | wc -c) || true
+  if [ "$n" -le "$2" ]; then
+    REPLY=$(log_matches | tail -n "$1" | base64 -w0) || true
+    return 0
+  fi
+  REPLY=$(log_matches | tail -n "$1" | tail -c "$(($2 + 1))" | tail -n +2 | base64 -w0) || true
+  if [ -z "$REPLY" ]; then
+    # The last match alone is longer than an answer: its end.
+    REPLY=$(log_matches | tail -n 1 | tail -c "$2" | base64 -w0) || true
+  fi
+}
+
 cmd_log() {
-  local id jd since maxb tl pat terminal=0 state size start end len rawlen
-  local keep partial lastb trunc=false cursor rc=0 raw out data
+  local id jd since maxb tl terminal=0 state size end lastb partial trunc=false rc=0 first=1
+  local CURSOR
   init_root
   req_match id "$RE_ID"
   id=${H[id]}
@@ -982,15 +1037,15 @@ cmd_log() {
   fi
   get_uint tail_lines 0 100000
   tl=$REPLY
-  pat=${H[grep_b64]:-}
-  [[ $pat =~ $RE_B64 ]] || die bad_request "grep_b64 is not base64"
-
-  TMPD=$(mktemp -d -p "$ROOT" tmp.XXXXXX)
-  raw=$TMPD/raw
-  out=$TMPD/out
-  : >"$TMPD/pat"
-  if [ -n "$pat" ]; then
-    printf '%s' "$pat" | base64 -d >"$TMPD/pat" 2>/dev/null || die bad_request "grep_b64 is not valid base64"
+  LOG_PAT=${H[grep_b64]:-}
+  [[ $LOG_PAT =~ $RE_B64 ]] || die bad_request "grep_b64 is not base64"
+  if [ -n "$LOG_PAT" ]; then
+    printf '%s' "$LOG_PAT" | base64 -d >/dev/null 2>&1 || die bad_request "grep_b64 is not valid base64"
+    # Nothing is read yet (LOG_LEN is 0): this only checks the pattern.
+    log_matches >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -gt 1 ]; then
+      die bad_request "invalid grep pattern"
+    fi
   fi
 
   reconcile_job "$id"
@@ -999,78 +1054,53 @@ cmd_log() {
   fi
   state=$(job_state "$id")
   size=$(log_size "$jd")
+  LOG_FILE=$jd/log
 
-  if [ "$tl" -gt 0 ]; then
-    # The end of the log: the last tail_lines lines of what is left to read.
-    end=$size
-    start=$((size - maxb))
-    if [ "$start" -lt "$since" ]; then
-      start=$since
-    fi
-    if [ "$start" -gt "$end" ]; then
-      start=$end
-    fi
-    # "truncated" stays false: the cursor of a tail is the end of the log, so
-    # there is nothing to continue from (asking for the rest returns nothing).
-  else
-    start=$since
-    if [ "$start" -gt "$size" ]; then
-      start=$size
-    fi
-    end=$((start + maxb))
-    if [ "$end" -gt "$size" ]; then
-      end=$size
+  # What is read: one chunk, the first after "since" or the last of the log. A
+  # pattern is searched from "since" to the end: max_bytes then only counts the
+  # lines that match.
+  LOG_START=$since
+  if [ "$LOG_START" -gt "$size" ]; then
+    LOG_START=$size
+  fi
+  end=$size
+  if [ -z "$LOG_PAT" ] && [ $((size - LOG_START)) -gt "$maxb" ]; then
+    if [ "$tl" -gt 0 ]; then
+      LOG_START=$((size - maxb))
+      first=2 # its first line is probably cut
+    else
+      end=$((LOG_START + maxb))
+      trunc=true
     fi
   fi
-  len=$((end - start))
-
-  : >"$raw"
-  if [ "$len" -gt 0 ]; then
-    tail -c "+$((start + 1))" -- "$jd/log" | head -c "$len" >"$raw" || true
-  fi
-  rawlen=$(stat -c %s -- "$raw")
-  if [ "$tl" -eq 0 ] && [ $((start + rawlen)) -lt "$size" ]; then
-    trunc=true
-  fi
+  LOG_LEN=$((end - LOG_START))
 
   # Cut at the last newline, unless the job is over and this is the end.
-  keep=$rawlen
-  if [ "$rawlen" -gt 0 ]; then
-    lastb=$(tail -c 1 -- "$raw" | od -An -tx1 | tr -d ' \n')
-    if [ "$lastb" != 0a ] && ! { [ "$terminal" = 1 ] && [ $((start + rawlen)) -ge "$size" ]; }; then
-      partial=$(tail -n 1 -- "$raw" | wc -c)
-      if [ "$partial" -lt "$rawlen" ]; then
-        keep=$((rawlen - partial))
-      elif [ "$rawlen" -lt "$maxb" ]; then
-        keep=0
+  if [ "$LOG_LEN" -gt 0 ] && ! { [ "$terminal" = 1 ] && [ "$end" -ge "$size" ]; }; then
+    lastb=$(log_range | tail -c 1 | od -An -tx1 | tr -d ' \n')
+    if [ "$lastb" != 0a ]; then
+      partial=$(log_range | tail -n 1 | wc -c)
+      if [ "$partial" -lt "$LOG_LEN" ]; then
+        LOG_LEN=$((LOG_LEN - partial))
+      elif [ -n "$LOG_PAT" ] || [ "$LOG_LEN" -lt "$maxb" ]; then
+        LOG_LEN=0
       fi
     fi
   fi
-  if [ "$keep" -lt "$rawlen" ]; then
-    truncate -s "$keep" -- "$raw"
-  fi
-  cursor=$((start + keep))
+  CURSOR=$((LOG_START + LOG_LEN))
 
-  # The first line is probably cut when the end of the log was asked for.
-  if [ "$tl" -gt 0 ] && [ "$start" -gt "$since" ] && [ "$start" -gt 0 ]; then
-    tail -n +2 -- "$raw" >"$TMPD/raw2" || true
-    mv -f -- "$TMPD/raw2" "$raw"
-  fi
-
-  if [ -s "$TMPD/pat" ]; then
-    LC_ALL=C grep -a -E -f "$TMPD/pat" -- "$raw" >"$out" || rc=$?
-    if [ "$rc" -gt 1 ]; then
-      die bad_request "invalid grep pattern"
-    fi
+  # "truncated" stays false for a tail: its cursor is the end of the log, so
+  # there is nothing to continue from (asking for the rest returns nothing).
+  if [ -n "$LOG_PAT" ] && [ "$tl" -gt 0 ]; then
+    grep_last "$tl" "$maxb"
+  elif [ -n "$LOG_PAT" ]; then
+    grep_first "$maxb" || trunc=true
+  elif [ "$tl" -gt 0 ]; then
+    REPLY=$(log_range | tail -n "+$first" | tail -n "$tl" | base64 -w0)
   else
-    cp -- "$raw" "$out"
+    REPLY=$(log_range | base64 -w0)
   fi
-  if [ "$tl" -gt 0 ]; then
-    tail -n "$tl" -- "$out" >"$TMPD/out2" || true
-    mv -f -- "$TMPD/out2" "$out"
-  fi
-  data=$(base64 -w0 <"$out")
-  ok "{\"schema\":$SCHEMA,\"id\":\"$id\",\"state\":\"$state\",\"data_b64\":\"$data\",\"cursor\":$cursor,\"size\":$size,\"truncated\":$trunc}"
+  ok "{\"schema\":$SCHEMA,\"id\":\"$id\",\"state\":\"$state\",\"data_b64\":\"$REPLY\",\"cursor\":$CURSOR,\"size\":$size,\"truncated\":$trunc}"
 }
 
 # ------------------------------------------------------------------ patch

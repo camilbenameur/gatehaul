@@ -72,6 +72,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"probe_lists_unfinished_jobs", scenarioProbeJobs},
 		{"lost_job", scenarioLost},
 		{"log_filters", scenarioLog},
+		{"log_longer_than_an_answer", scenarioLongLog},
 		{"request_validation", scenarioValidation},
 		{"script_is_ascii_lf", scenarioScript},
 		{"queued_job_is_replayed_once", scenarioQueuedReplay},
@@ -954,6 +955,81 @@ func scenarioLog(t *testing.T, b host.Backend) {
 
 	_, err = r.c.Log(ctx, runner.LogRequest{ID: r.unknownID(), Grep: "x"})
 	wantRemote(t, err, runner.ErrCodeUnknownJob)
+}
+
+// scenarioLongLog: a pattern is searched in the whole log, not in the first or
+// the last 100 KiB of it, and whatever is read in several answers adds up.
+func scenarioLongLog(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	sha := r.commit("a.txt", "one\n")
+	const (
+		early = "FAIL early\n"
+		late  = "FAIL late\n"
+	)
+	wide := strings.Repeat("y", 150_000) + "\n" // one line longer than an answer
+	fill := strings.Repeat(strings.Repeat("x", 99)+"\n", 3000)
+	req := r.req(`echo "FAIL early"; head -c 297000 /dev/zero | tr '\0' x | fold -w 99; echo
+head -c 150000 /dev/zero | tr '\0' y; echo; echo "FAIL late"; echo end`, sha)
+	r.submit(req)
+	wantState(t, r.waitDone(req.ID), "succeeded")
+	get := func(lr runner.LogRequest) (string, runner.LogChunk) {
+		t.Helper()
+		lr.ID = req.ID
+		ch, err := r.c.Log(t.Context(), lr)
+		if err != nil {
+			t.Fatalf("log %+v: %v", lr, err)
+		}
+		return decode(t, ch.DataB64), ch
+	}
+	// all follows the cursor to the end, in at most 20 calls.
+	all := func(lr runner.LogRequest) (text string, calls int) {
+		t.Helper()
+		for calls < 20 {
+			got, ch := get(lr)
+			text += got
+			calls++
+			if !ch.Truncated {
+				break
+			}
+			lr.Since = ch.Cursor
+		}
+		return text, calls
+	}
+
+	if got, _ := all(runner.LogRequest{}); got != early+fill+wide+late+"end\n" {
+		t.Errorf("the chunks of the log add up to %d bytes that are not the log", len(got))
+	}
+	if got, _ := get(runner.LogRequest{TailLines: 2}); got != late+"end\n" {
+		t.Errorf("tail = %q, want the last two lines", got)
+	}
+
+	got, ch := get(runner.LogRequest{Grep: "^FAIL"})
+	if got != early+late || ch.Truncated || ch.Cursor != ch.Size {
+		t.Errorf("grep = %q, truncated %v, cursor %d of %d; want both lines in one answer", got, ch.Truncated, ch.Cursor, ch.Size)
+	}
+	if got, ch := get(runner.LogRequest{Grep: "^FAIL", TailLines: 5}); got != early+late || ch.Truncated {
+		t.Errorf("grep and tail 5 = %q, truncated %v; want both lines", got, ch.Truncated)
+	}
+	if got, _ := get(runner.LogRequest{Grep: "^FAIL", TailLines: 1}); got != late {
+		t.Errorf("grep and tail 1 = %q, want the last match", got)
+	}
+
+	// The matches that do not fit come next, from the first one left out.
+	if got, calls := all(runner.LogRequest{Grep: "^FAIL", MaxBytes: 15}); got != early+late || calls != 2 {
+		t.Errorf("grep with max_bytes = %q in %d calls, want one match in each of 2 calls", got, calls)
+	}
+	if got, calls := all(runner.LogRequest{Grep: "x"}); got != fill || calls != 3 {
+		t.Errorf("300 kB of matches: %d bytes in %d calls, want %d in 3", len(got), calls, len(fill))
+	}
+	if got, calls := all(runner.LogRequest{Grep: "^y"}); got != wide || calls != 2 {
+		t.Errorf("a match longer than an answer: %d bytes in %d calls, want %d in 2", len(got), calls, len(wide))
+	}
+	if got, _ := get(runner.LogRequest{Grep: "x", TailLines: 5000}); got != fill[len(fill)-1024*100:] {
+		t.Errorf("tail of 300 kB of matches: %d bytes, want the last whole lines that fit in an answer", len(got))
+	}
+
+	_, err := r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "foo("})
+	wantRemote(t, err, runner.ErrCodeBadRequest)
 }
 
 // unknownID is a well-formed id that no job has.

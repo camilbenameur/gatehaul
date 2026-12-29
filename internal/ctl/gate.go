@@ -262,7 +262,8 @@ func (c *Controller) baseKeys(ctx context.Context, dir string) []string {
 }
 
 // gateLog reads from the host the lines of the job's log that the count needs
-// (the host filters them with gate.Pattern, chunk by chunk). The log is data
+// (the host filters them with gate.Pattern, in one call unless they are longer
+// than a chunk). The log is data
 // from the host, which is why the count is made here and not there.
 func (c *Controller) gateLog(ctx context.Context, d job.Dispatch) ([]byte, *out.Error) {
 	hosts, e := c.discover(ctx)
