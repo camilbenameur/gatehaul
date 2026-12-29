@@ -359,8 +359,9 @@ func (c *Controller) git(ctx context.Context, args ...string) (ghx.Result, error
 }
 
 // commit returns the full commit id and the full ref name to send: HEAD or the
-// given ref. A detached HEAD, a bare commit id and a ref that is not a branch
-// all use the ref "HEAD" for the branch key.
+// given ref. A branch, a tag and a remote branch keep their full name, so that
+// each has its own branch key; what git cannot name (a detached HEAD, a bare
+// commit id, an expression such as HEAD~1) uses the ref "HEAD".
 func (c *Controller) commit(ctx context.Context, ref string) (sha, fullRef string, e *out.Error) {
 	fullRef = "HEAD"
 	if ref == "" {
@@ -388,9 +389,10 @@ func (c *Controller) commit(ctx context.Context, ref string) (sha, fullRef strin
 				Fix: "git branch -a, then gatehaul run <ref> -- <cmd>", Exit: out.ExitUsage}
 		}
 		sha = strings.TrimSpace(string(res.Stdout))
-		if res, err := c.git(ctx, "rev-parse", "--symbolic-full-name", "--end-of-options", ref); err == nil && res.OK() {
-			if s, _, _ := strings.Cut(strings.TrimSpace(string(res.Stdout)), "\n"); strings.TrimSpace(s) != "" {
-				fullRef = strings.TrimSpace(s)
+		// Without --verify, rev-parse prints "--end-of-options" back, before the ref.
+		if res, err := c.git(ctx, "rev-parse", "--verify", "--symbolic-full-name", "--end-of-options", ref); err == nil && res.OK() {
+			if s := strings.TrimSpace(string(res.Stdout)); s != "" {
+				fullRef = s
 			}
 		}
 	}
