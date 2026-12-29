@@ -375,7 +375,19 @@ func TestNoHostsWarns(t *testing.T) {
 		t.Fatal("no hosts yet is a warning, not an error")
 	}
 	c := expect(t, r, "hosts", out.LevelWarning, out.CodeNoHosts)
-	if !strings.Contains(c.Fix, "gh codespace create -R acme/widget -d gatehaul-1") {
+	if c.Fix != "gatehaul up --repo acme/widget (asks first: it uses your Codespaces quota)" {
+		t.Errorf("fix = %q", c.Fix)
+	}
+}
+
+func TestNoHostsFixNamesGatehaulAsNextLinesDo(t *testing.T) {
+	r := Run(context.Background(), Options{
+		Runner: scenario(response{prefix: []string{"gh", "codespace", "list"}, res: ghx.Stdout("[]")}),
+		Dir:    dir, Repo: "other/project", DirFS: goProject, Self: onPath,
+		Getenv: func(k string) string { return map[string]string{detect.NextEnv: "bash tools/gh.sh"}[k] },
+	})
+	c := expect(t, r, "hosts", out.LevelWarning, out.CodeNoHosts)
+	if !strings.HasPrefix(c.Fix, "bash tools/gh.sh up --repo other/project ") {
 		t.Errorf("fix = %q", c.Fix)
 	}
 }
@@ -393,7 +405,7 @@ func TestRender(t *testing.T) {
 	var b bytes.Buffer
 	Render(&b, r)
 	text := b.String()
-	if !strings.Contains(text, "Fix: gh codespace create") || !strings.Contains(text, "ready: no blocking problem") {
+	if !strings.Contains(text, "Fix: gatehaul up --repo acme/widget") || !strings.Contains(text, "ready: no blocking problem") {
 		t.Fatalf("unexpected rendering:\n%s", text)
 	}
 }

@@ -245,7 +245,7 @@ func Run(ctx context.Context, o Options) Report {
 			add(out.Fail("hosts", out.CodeGHError, "cannot list codespaces: "+err.Error(), "run gh codespace list --repo "+repo+" by hand to see the error"))
 		case len(hosts) == 0:
 			add(out.Warn("hosts", out.CodeNoHosts, "no codespace of "+repo+" has a display name starting with "+ghx.DisplayPrefix,
-				"gh codespace create -R "+repo+" -d "+ghx.DisplayPrefix+"1 --idle-timeout 60m --retention-period 72h (this uses your Codespaces quota)"))
+				self.Prefix+" up --repo "+repo+" (asks first: it uses your Codespaces quota)"))
 		default:
 			r.Hosts = hosts
 			add(out.OK("hosts", describeHosts(hosts)))
