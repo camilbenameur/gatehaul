@@ -12,7 +12,7 @@ The v0.1 backend is GitHub Codespaces, driven by `gh`. The `Transport` and `Life
 
 | Information | Source | Fallback when missing |
 |---|---|---|
-| `gh` binary and its version | `gh --version` (minimum 2.40) | `doctor` explains how to install or update it |
+| `gh` binary and its version | `gh --version` (minimum 2.81, the first with `gh auth status --json`) | `doctor` explains how to install or update it |
 | Account and authentication | `gh auth status --active --json hosts` | `doctor` → `gh auth login` |
 | `codespace` scope | Scopes field of `gh auth status` | `doctor` → `gh auth refresh -h github.com -s codespace` |
 | `owner/repo` repository | `git remote get-url origin` (then `upstream`, then the only GitHub remote). The URL is parsed whether it is SSH or HTTPS. | `--repo owner/repo`. When no remote points to GitHub, the error says what the remotes point to (`origin is <host>`, `a local path`, or no remote at all) and its `Fix:` leads with the read-only fixes: run gatehaul from the repository's checkout, or pass `--repo`. The usual cause is the wrong directory, so `git remote add` is only mentioned for a checkout with no remote, as a step for the user. |

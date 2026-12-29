@@ -13,9 +13,9 @@ import (
 	"github.com/camilbenameur/gatehaul/internal/out"
 )
 
-// MinGHVersion is the oldest gh release gatehaul supports. Older releases used
-// a different transport for "gh codespace ssh".
-var MinGHVersion = Version{2, 40, 0}
+// MinGHVersion is the oldest gh release gatehaul supports: the first one where
+// "gh auth status" has --json, which ActiveAccount needs.
+var MinGHVersion = Version{2, 81, 0}
 
 // DisplayPrefix marks the codespaces that gatehaul may use. Their real names
 // are random and are rediscovered on every call (docs/SPEC.md §4).

@@ -157,9 +157,18 @@ func TestGHNotInstalled(t *testing.T) {
 	expect(t, r, "repo", out.LevelOK, "") // git still works
 }
 
+// "gh auth status --json" appeared in gh 2.81.0: an older release is refused at
+// the version check, before it fails on a flag it does not know.
 func TestGHTooOld(t *testing.T) {
-	r := run(t, scenario(response{prefix: []string{"gh", "--version"}, res: ghx.Stdout("gh version 2.20.2 (2022-11-01)\n")}), "")
-	expect(t, r, "gh", out.LevelError, out.CodeGHTooOld)
+	version := func(v string) response {
+		return response{prefix: []string{"gh", "--version"}, res: ghx.Stdout("gh version " + v + "\n")}
+	}
+	for _, v := range []string{"2.20.2", "2.45.0", "2.80.0"} {
+		r := run(t, scenario(version(v)), "")
+		expect(t, r, "gh", out.LevelError, out.CodeGHTooOld)
+		expect(t, r, "auth", out.LevelSkipped, out.CodeSkipped)
+	}
+	expect(t, run(t, scenario(version("2.81.0")), ""), "gh", out.LevelOK, "")
 }
 
 func TestNotLoggedIn(t *testing.T) {
