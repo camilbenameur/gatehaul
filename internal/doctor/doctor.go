@@ -87,6 +87,7 @@ func Run(ctx context.Context, o Options) Report {
 	}
 
 	authOK, scopeUsable := false, false
+	tokenSource := ""
 	if !ghOK {
 		add(out.Skip("auth", "gh"))
 		add(out.Skip("scope", "gh"))
@@ -96,7 +97,7 @@ func Run(ctx context.Context, o Options) Report {
 			add(authFailure(err, h))
 			add(out.Skip("scope", "auth"))
 		} else {
-			authOK = true
+			authOK, tokenSource = true, acc.TokenSource
 			add(out.OK("auth", fmt.Sprintf("logged in to %s as %s (token from %s)", h, acc.Login, acc.TokenSource)))
 			r.Resolved["account"] = detect.Value{Value: acc.Login, Source: "gh auth status"}
 
@@ -105,9 +106,9 @@ func Run(ctx context.Context, o Options) Report {
 				scopeUsable = true
 				add(out.Warn("scope", out.CodeScopeMissing,
 					"gh does not report the scopes of this token (token from "+acc.TokenSource+"), so the codespace scope cannot be checked",
-					"if codespace commands fail, run: gh auth refresh -h "+h+" -s codespace"))
+					"if codespace commands fail: "+scopeFix(tokenSource, h)))
 			case !has:
-				add(out.Fail("scope", out.CodeScopeMissing, "the gh token lacks the codespace scope", "gh auth refresh -h "+h+" -s codespace"))
+				add(out.Fail("scope", out.CodeScopeMissing, "the gh token lacks the codespace scope", scopeFix(tokenSource, h)))
 			default:
 				scopeUsable = true
 				add(out.OK("scope", "the gh token has the codespace scope"))
@@ -240,6 +241,9 @@ func Run(ctx context.Context, o Options) Report {
 		switch {
 		case errors.As(err, &ghErr):
 			code, fix := ghx.Classify(h, string(ghErr.Result.Stderr))
+			if code == out.CodeScopeMissing {
+				fix = scopeFix(tokenSource, h)
+			}
 			add(out.Fail("hosts", code, err.Error(), fix))
 		case err != nil:
 			add(out.Fail("hosts", out.CodeGHError, "cannot list codespaces: "+err.Error(), "run gh codespace list --repo "+repo+" by hand to see the error"))
@@ -302,6 +306,17 @@ func selfCheck(s detect.Self) out.Check {
 	return out.Warn("path", out.CodeNotOnPath,
 		"cannot locate the running gatehaul binary, so next: lines say gatehaul, which may not run",
 		"call gatehaul the way you called it for this command, or set "+detect.NextEnv+" to that command")
+}
+
+// scopeFix says how to get the codespace scope. gh auth refresh refuses to run
+// while the token comes from an environment variable, which gh reports as the
+// source of the token (GH_TOKEN, GITHUB_TOKEN...).
+func scopeFix(tokenSource, host string) string {
+	if strings.HasSuffix(tokenSource, "_TOKEN") {
+		return "give the token in " + tokenSource + " the codespace scope, or unset " + tokenSource +
+			" and run: gh auth login -h " + host + " -s codespace"
+	}
+	return "gh auth refresh -h " + host + " -s codespace"
 }
 
 func authFailure(err error, host string) out.Check {

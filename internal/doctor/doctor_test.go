@@ -142,6 +142,32 @@ func TestUnknownScopesOnlyWarn(t *testing.T) {
 	expect(t, r, "hosts", out.LevelOK, "")
 }
 
+// "gh auth refresh" refuses to run while the token comes from the environment,
+// so no Fix may ask for it then.
+func TestScopeFixForATokenFromTheEnvironment(t *testing.T) {
+	forbidden := response{prefix: []string{"gh", "codespace", "list"},
+		res: ghx.Exit(1, "error getting codespaces: HTTP 403: Resource not accessible (https://api.github.com/repos/acme/widget/codespaces)")}
+	for _, source := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		for _, c := range []struct {
+			name, scopes, check string
+			level               out.Level
+		}{
+			{"scope missing", "repo", "scope", out.LevelError},
+			{"scope unknown", "", "scope", out.LevelWarning},
+			{"list refused", "", "hosts", out.LevelError},
+		} {
+			t.Run(source+" "+c.name, func(t *testing.T) {
+				status := `{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"octo","tokenSource":"` + source + `","scopes":"` + c.scopes + `"}]}}`
+				r := run(t, scenario(response{prefix: []string{"gh", "auth", "status"}, res: ghx.Stdout(status)}, forbidden), "")
+				ch := expect(t, r, c.check, c.level, out.CodeScopeMissing)
+				if strings.Contains(ch.Fix, "gh auth refresh") || !strings.Contains(ch.Fix, "unset "+source+" and run: gh auth login -h github.com -s codespace") {
+					t.Errorf("fix = %q", ch.Fix)
+				}
+			})
+		}
+	}
+}
+
 func TestGHNotInstalled(t *testing.T) {
 	notFound := &exec.Error{Name: "gh", Err: exec.ErrNotFound}
 	r := run(t, scenario(response{prefix: []string{"gh"}, err: notFound}), "")
