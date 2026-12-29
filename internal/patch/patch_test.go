@@ -418,6 +418,25 @@ func TestSymlink(t *testing.T) {
 	requireProblem(t, rep, "link", ReasonSymlink)
 }
 
+func TestDeletedOrReplacedSymlink(t *testing.T) {
+	f := newFixture(t)
+	noLink := f.base
+	// The link is committed through the index only: Windows may not create it.
+	blob := strings.TrimSpace(runGit(t, f.repo, nil, "a.txt", "hash-object", "-w", "--stdin"))
+	runGit(t, f.repo, nil, "", "update-index", "--add", "--cacheinfo", "120000,"+blob+",link")
+	runGit(t, f.repo, nil, "", "commit", "-q", "-m", "link")
+	f.base = strings.TrimSpace(runGit(t, f.repo, nil, "", "rev-parse", "HEAD"))
+	for name, patch := range map[string][]byte{
+		"deleted":  []byte(runGit(t, f.repo, nil, "", "diff", "--binary", "--full-index", "--no-renames", f.base, noLink)),
+		"replaced": f.indexPatch(cacheEntry{path: "link", mode: "100644", content: "now a file\n"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Not a sensitive path: --allow-sensitive is no way out.
+			requireProblem(t, f.check(patch, Options{AllowSensitive: true}), "link", ReasonSymlink)
+		})
+	}
+}
+
 func TestSubmodule(t *testing.T) {
 	f := newFixture(t)
 	patch := f.indexPatch(cacheEntry{path: "sub", mode: "160000", blob: f.base})

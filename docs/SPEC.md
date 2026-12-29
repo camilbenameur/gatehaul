@@ -179,7 +179,7 @@ The patch comes from a host that runs code written by an agent: it is **hostile 
 2. Before any call to git, the `GIT binary patch` sections are read: the declared size of a `literal` and the resulting size of a `delta` (read from the zlib header, without decompressing everything) are compared to the caps, so that a patch of a few bytes cannot make git balloon to several GiB.
 3. The patch is applied to a **temporary index** (`GIT_INDEX_FILE`) and a **temporary object directory** (`GIT_OBJECT_DIRECTORY`, with the repository's objects read-only through `GIT_ALTERNATE_OBJECT_DIRECTORIES`): `read-tree <base>`, `apply --cached --binary`, `write-tree`. Nothing is written to the user's repository.
 4. The result is read with `git diff-tree -r -z --raw --no-renames <base> <new tree>`, then each entry is validated:
-   - modes limited to `100644` and `100755`: symbolic links and submodules refused;
+   - modes limited to `100644` and `100755`: symbolic links and submodules refused, and so is a change that deletes or replaces one already tracked;
    - relative paths, with no NUL, control character, backslash, `:`, `..` component, drive prefix, or trailing dot or space;
    - `.git` component refused regardless of case, of characters ignored by HFS+, and of NTFS aliases (`git~1`, `::$DATA` stream);
    - **Windows 8.3 aliases** refused in any component (`WORKFL~1`, `GATEHA~1.TOM`);

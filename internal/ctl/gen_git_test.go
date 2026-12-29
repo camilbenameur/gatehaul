@@ -242,6 +242,31 @@ func TestGenTextListsOneLinePerRefusedPath(t *testing.T) {
 	}
 }
 
+func TestGenRefusesToDeleteATrackedSymlink(t *testing.T) {
+	e := newGenEnv(t)
+	noLink := e.sha
+	// The link is committed through the index, because Windows may not be able
+	// to create it in the working tree.
+	target := t.TempDir()
+	putFile(t, target, "target", "f.txt")
+	blob := strings.TrimSpace(gitIn(t, e.repo, "hash-object", "-w", filepath.Join(target, "target")))
+	gitIn(t, e.repo, "update-index", "--add", "--cacheinfo", "120000,"+blob+",link")
+	gitIn(t, e.repo, "commit", "-q", "-m", "link")
+	link := filepath.Join(e.repo, "link")
+	symlinkErr := os.Symlink("f.txt", link)
+	data := []byte(gitIn(t, e.repo, "diff", "--binary", "--full-index", "--no-renames", "HEAD", noLink))
+	serveGen(e.api, data, sumHex(data))
+	if code := e.gen(genOpts("rm", "link")); code != out.ExitPatchRefused {
+		t.Fatalf("exit %d, want 6; stdout %q; stderr %q", code, e.stdout.String(), e.stderr.String())
+	}
+	if !strings.Contains(e.stdout.String(), "\nrefused link: symlink\n") {
+		t.Fatalf("stdout %q", e.stdout.String())
+	}
+	if _, err := os.Lstat(link); symlinkErr == nil && err != nil {
+		t.Fatalf("a refused patch removed the link: %v", err)
+	}
+}
+
 func TestGenAllowSensitiveLetsTheSensitivePatchThrough(t *testing.T) {
 	e := newGenEnv(t)
 	data := e.sensitiveFile()

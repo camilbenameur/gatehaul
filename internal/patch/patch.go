@@ -354,6 +354,9 @@ func validate(ctx context.Context, g gitCmd, entries []entry, tree, hooks string
 		default:
 			col.add(e.path, ReasonBadMode, "mode "+oneLine([]byte(f.NewMode)))
 		}
+		if f.OldMode == modeSymlink && f.NewMode != modeSymlink {
+			col.add(e.path, ReasonSymlink, "replaces or removes a symbolic link")
+		}
 		if f.OldMode == modeGitlink && f.NewMode != modeGitlink {
 			col.add(e.path, ReasonSubmodule, "replaces or removes a submodule")
 		}
