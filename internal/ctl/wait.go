@@ -275,8 +275,22 @@ func (c *Controller) waitGroup(ctx context.Context, h host.Host, rs []*jobResult
 				return runnerError(err, h)
 			}
 			return nil // wait is idempotent: ask again
+		case remoteCode(err) == runner.ErrCodeUnknownJob && len(rs) > 1:
+			// One unknown id makes the host refuse the whole call, and nothing
+			// says which: ask about each job alone.
+			var first *out.Error
+			for _, r := range rs {
+				e := c.waitGroup(ctx, h, []*jobResult{r}, byID, 0, true, cuts)
+				if e != nil && first == nil {
+					first = e
+				}
+			}
+			if ctx.Err() != nil {
+				return interrupted()
+			}
+			return first
 		case remoteCode(err) == runner.ErrCodeUnknownJob:
-			return c.unknownJob(ctx, h, rs)
+			return c.unknownJob(ctx, h, rs[0])
 		}
 		return runnerError(err, h)
 	}
@@ -301,31 +315,23 @@ func (c *Controller) waitGroup(ctx context.Context, h host.Host, rs []*jobResult
 	return nil
 }
 
-// unknownJob handles a host that does not know the job: either the codespace
-// was recreated (lost, host_replaced) or something is wrong.
-func (c *Controller) unknownJob(ctx context.Context, h host.Host, rs []*jobResult) *out.Error {
+// unknownJob handles a host that does not know the job, asked about it alone:
+// either the codespace was recreated (lost, host_replaced) or something is
+// wrong.
+func (c *Controller) unknownJob(ctx context.Context, h host.Host, r *jobResult) *out.Error {
 	p, e := c.probe(ctx, h)
 	if e != nil {
 		return e
 	}
-	var unknown []*jobResult
-	for _, r := range rs {
-		if p.HostID != "" && r.d.HostID != "" && p.HostID != r.d.HostID {
-			c.markReplaced(r, p.HostID)
-		} else {
-			unknown = append(unknown, r)
-		}
-	}
-	if len(unknown) == 0 {
+	if p.HostID != "" && r.d.HostID != "" && p.HostID != r.d.HostID {
+		c.markReplaced(r, p.HostID)
 		return nil
 	}
 	// The same host, and it does not know the job: it never will. Recording it
 	// keeps the job from staying "pending" forever (and from making a wait
 	// without an id ambiguous).
-	for _, r := range unknown {
-		c.markLost(r, out.CodeNoSuchJob, stageUnknown, h.DisplayName+" does not know this job (it was refused, or cleaned up)", p.HostID)
-	}
-	return &out.Error{Code: out.CodeNoSuchJob, Message: fmt.Sprintf("%s does not know job %s", h.DisplayName, unknown[0].d.ID),
+	c.markLost(r, out.CodeNoSuchJob, stageUnknown, h.DisplayName+" does not know this job (it was refused, or cleaned up)", p.HostID)
+	return &out.Error{Code: out.CodeNoSuchJob, Message: fmt.Sprintf("%s does not know job %s", h.DisplayName, r.d.ID),
 		Fix: "gatehaul doctor; if the host was cleaned up (gc), run the command again: gatehaul run -- <cmd>", Exit: out.ExitInfra}
 }
 

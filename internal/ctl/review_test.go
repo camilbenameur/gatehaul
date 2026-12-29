@@ -224,6 +224,66 @@ func TestUnknownJobOnTheSameHostIsRecordedAsFinished(t *testing.T) {
 	}
 }
 
+// refuseUnknown answers like the runner, which refuses a whole wait at the
+// first id it does not know, and else reports every job in the given state.
+func refuseUnknown(unknown, state string) func(runner.WaitRequest) ([]runner.JobStatus, error) {
+	return func(r runner.WaitRequest) ([]runner.JobStatus, error) {
+		var sts []runner.JobStatus
+		for _, id := range r.IDs {
+			if id == unknown {
+				return nil, &runner.RemoteError{Code: runner.ErrCodeUnknownJob, Message: "no such job: " + id}
+			}
+			sts = append(sts, runner.JobStatus{Schema: 1, ID: id, State: state, HostID: "hid-1", LogTailB64: b64("done\n")})
+		}
+		return sts, nil
+	}
+}
+
+func TestUnknownJobDoesNotLoseTheOtherJobsOfItsHost(t *testing.T) {
+	e := newEnv(t, running(1))
+	seed(t, e, mineID, headSHA)
+	seed(t, e, otherID, headSHA)
+	e.api.waitFn = refuseUnknown(mineID, "running")
+	if code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{mineID, otherID}, Block: time.Minute, JSON: true}); code != out.ExitInfra {
+		t.Fatalf("exit %d, want 5", code)
+	}
+	if s := e.stderr.String(); !strings.Contains(s, "no_such_job") || !strings.Contains(s, mineID) || strings.Contains(s, otherID) {
+		t.Errorf("stderr %q", s)
+	}
+	if !e.cache.IsTerminal(mineID) {
+		t.Error("the job the host does not know stays pending")
+	}
+	if st, _, err := e.cache.LoadStatus(otherID); err != nil || st.State != "running" {
+		t.Errorf("the job that runs is recorded %q, %v", st.State, err)
+	}
+}
+
+// The unknown id can be that of a job of the codespace gatehaul-1 was before it
+// was recreated.
+func TestReplacedJobDoesNotLoseTheOtherJobsOfItsHost(t *testing.T) {
+	e := newEnv(t, running(1))
+	seed(t, e, otherID, headSHA)
+	if err := e.cache.SaveDispatch(job.Dispatch{
+		ID: mineID, Repo: "o/r", Host: "gatehaul-1", HostNum: 1, HostID: "hid-old", Ref: "refs/heads/main",
+		Key: "main-abcdef", SHA: headSHA, Kind: runner.KindRun, Cmd: "make test", Fingerprint: "fp",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.api.waitFn = refuseUnknown(mineID, "succeeded")
+	code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{mineID, otherID}, Block: time.Minute, JSON: true})
+	var rep Report
+	decode(t, e.stdout, &rep)
+	if code != out.ExitInfra {
+		t.Fatalf("exit %d, want 5; stderr %q", code, e.stderr.String())
+	}
+	if j := jobByID(t, rep, mineID); j.Code != "host_replaced" {
+		t.Errorf("job of the old codespace: %+v", j)
+	}
+	if j := jobByID(t, rep, otherID); j.State != "succeeded" || j.LogTail != "done\n" {
+		t.Errorf("job of the live codespace: %+v", j)
+	}
+}
+
 func TestRunRecordsTheCodespaceName(t *testing.T) {
 	e := newEnv(t, running(1))
 	e.api.waitFn = e.advanceWait("succeeded")
