@@ -98,6 +98,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"job_of_a_submit_still_at_work_is_queued", scenarioSubmitting},
 		{"full_disk_does_not_block_the_host", scenarioFullDisk},
 		{"full_disk_on_a_new_host", scenarioFullDiskNewHost},
+		{"submit_cleans_the_host_once_a_day", scenarioDailyGC},
 	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
@@ -1839,4 +1840,67 @@ func scenarioGenNotNormalised(t *testing.T, b host.Backend) {
 	if got := git(t, r.repo, "diff", "--cached", "--name-only", sha); got != "c.txt\nv.bat" {
 		t.Errorf("the patch changes %q, want c.txt and v.bat only", got)
 	}
+}
+
+// scenarioDailyGC: submit removes the old results, at most once a day.
+func scenarioDailyGC(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	sha := r.commit("a.txt", "one\n")
+	run := func() string {
+		t.Helper()
+		req := r.req("true", sha)
+		r.submit(req)
+		wantState(t, r.waitDone(req.ID), "succeeded")
+		return req.ID
+	}
+	const day = 24 * time.Hour
+	write := func(path string, age time.Duration) {
+		t.Helper()
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.age(path, age)
+	}
+	old, recent := run(), run()
+	r.age(filepath.Join(r.jobDir(old), "exit.json"), 8*day)
+	dead := r.jobDir(r.req("true", sha).ID) // a submit that died with its bundle
+	if err := os.Mkdir(dead, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(dead, "bundle"), 2*day)
+	r.age(dead, 2*day)
+	gone := func(dir string) bool { _, err := os.Stat(dir); return err != nil }
+
+	stamp := filepath.Join(b.Root(r.h), "gc.stamp")
+	write(stamp, day/2)
+	run()
+	if len(cleaners(b.Root(r.h))) != 0 || gone(r.jobDir(old)) || gone(dead) {
+		t.Fatalf("the host was cleaned again after half a day")
+	}
+	write(stamp, 2*day)
+	run()
+	r.poll("the old job and the dead submit are removed", func() bool { return gone(r.jobDir(old)) && gone(dead) })
+	r.poll("the cleaning ends", func() bool { return len(cleaners(b.Root(r.h))) == 0 })
+	if gone(r.jobDir(recent)) {
+		t.Errorf("a job that has just ended was removed")
+	}
+	if p, err := r.c.Probe(t.Context()); err != nil || p.Refs[jobKey] != sha {
+		t.Errorf("probe after the cleaning = %+v, %v; want the host to still have %s", p.Refs, err, sha)
+	}
+}
+
+// cleaners lists the detached "__gc" processes of the runner under root.
+func cleaners(root string) []int {
+	cmdlines, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	var pids []int
+	for _, c := range cmdlines {
+		data, err := os.ReadFile(c)
+		if err != nil || !bytes.Contains(data, []byte(root)) || !bytes.Contains(data, []byte("\x00__gc\x00")) {
+			continue
+		}
+		if pid, err := strconv.Atoi(strings.Split(c, "/")[2]); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }

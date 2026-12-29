@@ -11,7 +11,8 @@
 #   GATEHAUL1 END <rc>
 #
 # Everything else it prints goes to stderr. The hidden mode "__job <id>" is the
-# detached job that submit starts (docs/SPEC.md 5.2).
+# detached job that submit starts (docs/SPEC.md 5.2), and "__gc" the cleaning
+# that it starts once a day.
 #
 # ASCII only, LF line endings. No eval: free text is only ever decoded into a
 # file or kept in a variable that is passed as one argument.
@@ -36,6 +37,8 @@ MAX_WAIT_S=60
 TURN_TIMEOUT_S=3600
 GRACE_S=60
 SUBMIT_WAIT_S=30
+GC_DAYS=7
+GC_EVERY_S=86400
 MAX_PROBE_JOBS=50
 PROBE_CMD_BYTES=512
 
@@ -69,6 +72,7 @@ RESPONDED=0
 COMMITTED=0
 SUBMIT_JD=
 UNRESOLVED=0
+REMOVED=0
 RECONCILED=()
 JPIDS=()
 declare -A H=()
@@ -902,6 +906,7 @@ cmd_submit() {
   spawn_job "$id"
 
   ok "{\"schema\":$SCHEMA,\"id\":\"$id\",\"status\":\"accepted\",\"state\":\"queued\"}"
+  gc_daily 2>/dev/null || true
 }
 
 # ------------------------------------------------------------------ wait
@@ -1208,11 +1213,12 @@ cmd_cancel() {
 
 # ------------------------------------------------------------------ gc
 
-cmd_gc() {
-  local days removed=0 f d id
-  init_root
-  get_uint days 7 3650
-  days=$REPLY
+# collect DAYS: removes the jobs that finished more than DAYS days ago (their
+# number goes to REMOVED), what submits that died left a day ago or more, and the
+# worktrees that were set aside.
+collect() {
+  local f d id
+  REMOVED=0
   while IFS= read -r f; do
     d=${f%/exit.json}
     id=${d##*/}
@@ -1221,12 +1227,41 @@ cmd_gc() {
     if [ -d "$REPO" ]; then
       gitw -C "$REPO" update-ref -d "refs/gatehaul-jobs/$id" >/dev/null 2>&1 || true
     fi
-    removed=$((removed + 1))
-  done < <(find "$JOBS" -mindepth 2 -maxdepth 2 -name exit.json -mmin "+$((days * 1440))" 2>/dev/null || true)
+    REMOVED=$((REMOVED + 1))
+  done < <(find "$JOBS" -mindepth 2 -maxdepth 2 -name exit.json -mmin "+$(($1 * 1440))" 2>/dev/null || true)
+  while IFS= read -r d; do
+    id=${d##*/}
+    [[ $id =~ $RE_ID ]] || continue
+    if ! job_known "$id"; then
+      rm -rf -- "$d"
+    fi
+  done < <(find "$JOBS" -mindepth 1 -maxdepth 1 -type d -mmin +1440 2>/dev/null || true)
   find "$ROOT" -maxdepth 1 -name 'tmp.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
   find "$WTS" -maxdepth 1 -name '.trash-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
   gitw -C "$REPO" gc --quiet >/dev/null 2>&1 || true
-  ok "{\"schema\":$SCHEMA,\"removed\":$removed}"
+}
+
+cmd_gc() {
+  init_root
+  get_uint days "$GC_DAYS" 3650
+  collect "$REPLY"
+  ok "{\"schema\":$SCHEMA,\"removed\":$REMOVED}"
+}
+
+# gc_daily: starts "__gc", detached like a job, when the last one is a day old.
+# The first submit of a host only starts the count: there is nothing to remove.
+gc_daily() {
+  local stamp=$ROOT/gc.stamp due=1
+  if [ ! -e "$stamp" ]; then
+    due=0
+  elif [ "$(file_age "$stamp")" -lt "$GC_EVERY_S" ]; then
+    return 0
+  fi
+  : >"$stamp" || return 0
+  if [ "$due" = 1 ]; then
+    GATEHAUL_ROOT=$ROOT setsid nice -n 19 bash -- "$SELF" __gc </dev/null >/dev/null 2>&1 3>&- &
+    disown 2>/dev/null || true
+  fi
 }
 
 # ------------------------------------------------------------------ the job
@@ -1727,6 +1762,12 @@ main() {
   if [ "${1:-}" = "__job" ]; then
     job_main "${2:-}"
     # shellcheck disable=SC2317 # job_main always exits; this line is a guard
+    exit 0
+  fi
+  if [ "${1:-}" = "__gc" ]; then
+    [ -n "$ROOT" ] || exit 2
+    umask 077
+    collect "$GC_DAYS"
     exit 0
   fi
   exec 3>&1 1>&2
