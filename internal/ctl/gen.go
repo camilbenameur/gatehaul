@@ -260,7 +260,12 @@ func (c *Controller) patchLocked(ctx context.Context, r *jobResult, expected str
 	// The sanitiser's own limits apply (files, bytes per file, bytes in all).
 	rep, err := patch.Check(ctx, c.Runner, top, r.d.SHA, data, expected, patch.Options{AllowSensitive: allowSensitive})
 	if err != nil {
-		e := asError(err, out.CodePatchError, "the base commit "+short(r.d.SHA)+" must exist locally; run git fsck, then: "+c.command("apply", id))
+		fix := "the base commit " + short(r.d.SHA) + " must exist locally; run git fsck, then: " + c.command("apply", id)
+		var hp *patch.HooksPathError
+		if errors.As(err, &hp) {
+			fix = "correct or unset core.hooksPath where git config --show-origin core.hooksPath says it is set, then: " + c.command("apply", id)
+		}
+		e := asError(err, out.CodePatchError, fix)
 		if e.Code == out.CodePatchError {
 			e.Message = "cannot check the patch of job " + id + ": " + oneLine(err.Error())
 		}

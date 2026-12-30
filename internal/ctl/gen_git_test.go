@@ -297,6 +297,30 @@ func TestGenOffersAllowSensitiveOnlyWhenItLiftsEveryProblem(t *testing.T) {
 	}
 }
 
+func TestGenBlamesCoreHooksPathWhenGitCannotResolveIt(t *testing.T) {
+	e := newGenEnv(t)
+	data := e.twoFiles()
+	serveGen(e.api, data, sumHex(data))
+	gitIn(t, e.repo, "config", "core.hooksPath", "./")
+	code := e.gen(genOpts("gofmt", "-w", "."))
+	if code == out.ExitOK {
+		t.Skip("this git resolves ./")
+	}
+	got := e.stderr.String()
+	if code != out.ExitInfra || !strings.Contains(got, "\nFix: ") || !strings.Contains(got, "git config --show-origin core.hooksPath") || strings.Contains(got, "git fsck") {
+		t.Fatalf("exit %d; stderr %q", code, got)
+	}
+	// What the Fix: line says is enough to apply the patch.
+	gitIn(t, e.repo, "config", "--unset", "core.hooksPath")
+	e.reset()
+	if code := e.c.Apply(context.Background(), ApplyOptions{}); code != out.ExitOK {
+		t.Fatalf("apply: exit %d; stderr %q", code, e.stderr.String())
+	}
+	if !exists(e.repo, "pkg/new.go") {
+		t.Fatal("the patch was not applied")
+	}
+}
+
 func TestGenAllowSensitiveLetsTheSensitivePatchThrough(t *testing.T) {
 	e := newGenEnv(t)
 	data := e.sensitiveFile()

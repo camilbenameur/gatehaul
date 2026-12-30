@@ -779,3 +779,21 @@ func TestCheckRefusesTheHooksDirectoryOfTheClone(t *testing.T) {
 		f.mustBeOK(patch, Options{})
 	}
 }
+
+func TestCheckNamesAHooksPathThatGitCannotResolve(t *testing.T) {
+	f := newFixture(t)
+	patch := f.edit(func(work string) { writeFile(t, work, "new.txt", "new\n") })
+	// git 2.43 takes both for a plain commit, and rev-parse refuses them.
+	for _, path := range []string{"./", "a.txt/x"} {
+		runGit(t, f.repo, nil, "", "config", "core.hooksPath", path)
+		_, err := Check(context.Background(), ghx.ExecRunner{}, f.repo, f.base, patch, sum256(patch), Options{})
+		if err == nil {
+			t.Logf("this git resolves %q", path)
+			continue
+		}
+		var hp *HooksPathError
+		if !errors.As(err, &hp) || hp.Value != path {
+			t.Errorf("core.hooksPath=%q: err = %v, want a *HooksPathError", path, err)
+		}
+	}
+}

@@ -97,6 +97,17 @@ func topLevel(ctx context.Context, r ghx.Runner, dir string, worktree bool) (str
 	return top, nil
 }
 
+// HooksPathError means that git cannot resolve core.hooksPath, so Check cannot
+// tell which files of a patch would be hooks and gives no verdict.
+type HooksPathError struct {
+	Value  string // as git config prints it
+	Detail string // what git said, on one line
+}
+
+func (e *HooksPathError) Error() string {
+	return fmt.Sprintf("patch: git cannot resolve core.hooksPath %q: %s", e.Value, e.Detail)
+}
+
 // hooksDir returns the directory of the work tree that the clone's
 // core.hooksPath names, normalised and relative to top: "." for top itself,
 // "" when it is not set or points outside the work tree. It asks git without
@@ -113,13 +124,14 @@ func hooksDir(ctx context.Context, r ghx.Runner, top string) (string, error) {
 	if !res.OK() {
 		return "", fmt.Errorf("patch: git config: exit %d: %s", res.ExitCode, oneLine(res.Stderr))
 	}
+	value := strings.TrimRight(string(res.Stdout), "\r\n")
 	// Git expands "~" and resolves symbolic links, as for the top level.
 	res, err = r.Run(ctx, []string{"git", "-C", top, "rev-parse", "--path-format=absolute", "--git-path", "hooks"}, nil, gitTimeout)
 	if err != nil {
 		return "", fmt.Errorf("patch: git rev-parse: %w", err)
 	}
 	if !res.OK() {
-		return "", fmt.Errorf("patch: git rev-parse: exit %d: %s", res.ExitCode, oneLine(res.Stderr))
+		return "", &HooksPathError{Value: value, Detail: oneLine(res.Stderr)}
 	}
 	rel, err := filepath.Rel(filepath.FromSlash(top), filepath.FromSlash(strings.TrimRight(string(res.Stdout), "\r\n")))
 	if err != nil {
