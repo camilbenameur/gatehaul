@@ -1065,6 +1065,15 @@ func scenarioLongMatch(t *testing.T, b host.Backend) {
 	if got != want {
 		t.Errorf("the pieces add up to %d bytes ending in %q, want the %d bytes of the two lines", len(got), got[max(0, len(got)-20):], len(want))
 	}
+
+	// The last piece of the only match: the cursor is then the end of the log.
+	ch, err := r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "END$", Since: 200_000})
+	if err != nil {
+		t.Fatalf("log: %v", err)
+	}
+	if ch.Truncated || ch.Cursor != ch.Size || !strings.HasSuffix(decode(t, ch.DataB64), "y END\n") {
+		t.Errorf("last piece: cursor %d of %d, truncated %v", ch.Cursor, ch.Size, ch.Truncated)
+	}
 }
 
 // scenarioUnfinishedLine: a pattern is not tried on the line that a running job

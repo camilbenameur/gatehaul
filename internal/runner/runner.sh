@@ -1135,7 +1135,13 @@ cmd_log() {
     rc=0
     grep_rest "$maxb" || rc=$?
     case $rc in
-      0) if log_matches -q; then trunc=true; fi ;;
+      0)
+        if log_matches -q; then
+          trunc=true
+        else
+          CURSOR=$((LOG_START + LOG_LEN))
+        fi
+        ;;
       1) grep_first "$maxb" || trunc=true ;;
       *) trunc=true ;;
     esac
