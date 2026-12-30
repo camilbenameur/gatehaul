@@ -1489,7 +1489,8 @@ tree_changed() {
   PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
   restore_index || return 0
   patch_git update-index -q --refresh >/dev/null 2>&1 || true
-  ! patch_git diff-files --quiet --ignore-submodules=untracked >/dev/null 2>&1
+  # No --ignore-submodules: it would override "submodule.<name>.ignore".
+  ! patch_git diff-files --quiet >/dev/null 2>&1
 }
 
 # raw_sums: "hash  name" of the bytes of each file of patch.before that is there,

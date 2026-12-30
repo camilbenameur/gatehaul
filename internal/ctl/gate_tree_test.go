@@ -100,3 +100,37 @@ func TestGateThatUpdatesASubmoduleIsNotDirty(t *testing.T) {
 		t.Fatalf("after the submodule moved: exit %d\nstdout %s\nstderr %s", code, stdout, stderr)
 	}
 }
+
+// What a submodule holds is judged as "git status" judges it, with the "ignore"
+// setting that .gitmodules gives it.
+func TestGateHonoursTheIgnoreSettingOfASubmodule(t *testing.T) {
+	const (
+		untracked = "echo new > sub/new.txt"
+		modified  = "echo changed >> sub/f.txt"
+	)
+	for name, c := range map[string]struct {
+		ignore, change string
+		want           int
+	}{
+		"unset, untracked file": {"", untracked, out.ExitOK},
+		"unset, modified file":  {"", modified, out.ExitFalseGreen},
+		"dirty, modified file":  {"dirty", modified, out.ExitOK},
+		"all, modified file":    {"all", modified, out.ExitOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newE2E(t)
+			sub := newE2E(t)
+			modules := "[submodule \"sub\"]\n\tpath = sub\n\turl = " + sub.repo + "\n"
+			if c.ignore != "" {
+				modules += "\tignore = " + c.ignore + "\n"
+			}
+			e.commit(map[string]string{"results.txt": goPass3, ".gitmodules": modules})
+			e.git("update-index", "--add", "--cacheinfo", "160000,"+sub.git("rev-parse", "HEAD")+",sub")
+			e.git("commit", "-q", "-m", "pin the submodule")
+			code, stdout, stderr := e.gate(gateCmd("git -c protocol.file.allow=always submodule --quiet update --init; cat results.txt; " + c.change))
+			if code != c.want {
+				t.Fatalf("exit %d, want %d\nstdout %s\nstderr %s", code, c.want, stdout, stderr)
+			}
+		})
+	}
+}
