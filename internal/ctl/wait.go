@@ -316,6 +316,21 @@ func (c *Controller) unknownJob(ctx context.Context, h host.Host, rs []*jobResul
 			unknown = append(unknown, r)
 		}
 	}
+	// One unknown id refuses the whole call and says nothing about the others:
+	// only a job that is refused on its own is unknown.
+	if len(rs) > 1 {
+		all := unknown
+		unknown = nil
+		for _, r := range all {
+			known, e := c.knows(ctx, h, r.d)
+			if e != nil {
+				return e
+			}
+			if !known {
+				unknown = append(unknown, r)
+			}
+		}
+	}
 	if len(unknown) == 0 {
 		return nil
 	}
@@ -327,6 +342,18 @@ func (c *Controller) unknownJob(ctx context.Context, h host.Host, rs []*jobResul
 	}
 	return &out.Error{Code: out.CodeNoSuchJob, Message: fmt.Sprintf("%s does not know job %s", h.DisplayName, unknown[0].d.ID),
 		Fix: "gatehaul doctor; if the host was cleaned up (gc), run the command again: gatehaul run -- <cmd>", Exit: out.ExitInfra}
+}
+
+// knows asks h about d alone, without waiting. Only the answer "unknown job"
+// counts as a no: after any other failure the job stays pending.
+func (c *Controller) knows(ctx context.Context, h host.Host, d job.Dispatch) (bool, *out.Error) {
+	cctx, cancel := context.WithTimeout(ctx, callMargin)
+	defer cancel()
+	_, err := c.API(h).Wait(cctx, runner.WaitRequest{IDs: []string{d.ID}, All: true})
+	if err != nil && ctx.Err() != nil {
+		return false, interrupted()
+	}
+	return remoteCode(err) != runner.ErrCodeUnknownJob, nil
 }
 
 // Stages of the jobs that the controller itself marks lost. The cache keeps the

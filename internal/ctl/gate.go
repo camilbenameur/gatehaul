@@ -25,8 +25,10 @@ import (
 const stageVerdict = "verdict"
 
 // maxGateLogCalls bounds the log chunks read for one verdict: the log of a job
-// holds at most runner.MaxLogFile bytes, in chunks of runner.MaxLogChunk.
-const maxGateLogCalls = runner.MaxLogFile/runner.MaxLogChunk + 8
+// holds at most runner.MaxLogFile bytes, in chunks of runner.MaxLogChunk. A
+// chunk of a filtered log ends before a line that does not fit, so a chunk can
+// be short: three in a row hold more than one full chunk.
+const maxGateLogCalls = 3*runner.MaxLogFile/runner.MaxLogChunk + 8
 
 // GateOptions configures Gate. Cmd may be empty: the gate is then the one
 // detected from the project files (Go, or pytest). Parser is only for an
@@ -360,7 +362,8 @@ func (c *Controller) baseKeys(ctx context.Context, dir string) []string {
 }
 
 // gateLog reads from the host the lines of the job's log that the count needs
-// (the host filters them with gate.Pattern, chunk by chunk). The log is data
+// (the host filters them with gate.Pattern, in one call unless they are longer
+// than a chunk). The log is data
 // from the host, which is why the count is made here and not there.
 func (c *Controller) gateLog(ctx context.Context, d job.Dispatch) ([]byte, *out.Error) {
 	hosts, e := c.discover(ctx)

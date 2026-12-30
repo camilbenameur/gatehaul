@@ -65,7 +65,8 @@ const preambleHead = "gh1_preamble() {\n"
 
 // preambleBody is the rest of the function and the line that calls it. Every
 // message is a constant without quote or backslash, so that it can be put in
-// JSON as is.
+// JSON as is. A full disk only stops the installation of a new runner: with the
+// one that is there, a job can still be cancelled and the host deleted.
 const preambleBody = `  printf 'GATEHAUL1 HELLO %s\n' "$ver"
   gh1_fail() {
     if [ -n "$root" ] && [ -d "$root" ]; then
@@ -89,11 +90,14 @@ const preambleBody = `  printf 'GATEHAUL1 HELLO %s\n' "$ver"
   mkdir -p -- "$root" 2>/dev/null || gh1_fail install_failed mkdir 'cannot create the runner directory'
   chmod 700 -- "$root" 2>/dev/null || true
   local probe="$root/.exec-probe.$$"
-  printf '#!/bin/sh\nexit 0\n' >"$probe" 2>/dev/null || gh1_fail install_failed write 'cannot write in the runner directory'
-  chmod 700 -- "$probe" 2>/dev/null || true
-  if ! "$probe" >/dev/null 2>&1; then
-    rm -f -- "$probe"
-    gh1_fail noexec exec 'a script cannot run from the runner directory, which looks mounted noexec: remount it with exec, or recreate the host'
+  if printf '#!/bin/sh\nexit 0\n' 2>/dev/null >"$probe"; then
+    chmod 700 -- "$probe" 2>/dev/null || true
+    if ! "$probe" >/dev/null 2>&1; then
+      rm -f -- "$probe"
+      gh1_fail noexec exec 'a script cannot run from the runner directory, which looks mounted noexec: remount it with exec, or recreate the host'
+    fi
+  elif [ ! -w "$root" ]; then
+    gh1_fail install_failed write 'cannot write in the runner directory'
   fi
   rm -f -- "$probe"
   local runner="$root/runner-$ver.sh" buf= got=
@@ -111,7 +115,7 @@ const preambleBody = `  printf 'GATEHAUL1 HELLO %s\n' "$ver"
   if [ ! -f "$runner" ]; then
     gh1_tmp="$runner.tmp.$$"
     trap 'rm -f -- "$gh1_tmp"' EXIT
-    printf '%s' "$buf" >"$gh1_tmp" || gh1_fail install_failed write 'cannot write the runner'
+    printf '%s' "$buf" 2>/dev/null >"$gh1_tmp" || gh1_fail disk_full write 'cannot write the runner: the disk of the host looks full'
     got=$(sha256sum <"$gh1_tmp") || gh1_fail install_failed verify 'cannot compute the checksum of the runner'
     got=${got%% *}
     if [ "$got" != "$want" ]; then

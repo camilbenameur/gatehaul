@@ -204,6 +204,8 @@ type WaitResult struct {
 
 // LogRequest reads a job's log from byte Since, at most MaxBytes, cut at the
 // last newline. Grep (an extended regular expression) and TailLines filter it.
+// With Grep, the log is searched to its end and MaxBytes bounds the lines that
+// match; when some are left out, the cursor is where the next one starts.
 type LogRequest struct {
 	ID        string
 	Since     int64
@@ -220,7 +222,7 @@ type LogChunk struct {
 	DataB64   string `json:"data_b64"`
 	Cursor    int64  `json:"cursor"` // pass it back as Since
 	Size      int64  `json:"size"`
-	Truncated bool   `json:"truncated"` // more data than MaxBytes
+	Truncated bool   `json:"truncated"` // more data than MaxBytes (never set with TailLines)
 }
 
 // Fingerprint identifies what a job does, so that a replayed submit with the
