@@ -1797,11 +1797,12 @@ func scenarioSubmitting(t *testing.T, b host.Backend) {
 }
 
 // fullDisk makes every later call find a disk where nothing can be written: a
-// file size limit of 0 fails like a full disk, without a mount.
+// file size limit of 0 fails like a full disk, without a mount. BASH_COMPAT
+// makes bash put its here-strings in files, as bash 5.0 does.
 func fullDisk(t *testing.T, inj Injector) {
 	t.Helper()
 	rc := filepath.Join(t.TempDir(), "full.sh")
-	if err := os.WriteFile(rc, []byte("trap '' XFSZ\nulimit -f 0\n"), 0o600); err != nil {
+	if err := os.WriteFile(rc, []byte("trap '' XFSZ\nulimit -f 0\nBASH_COMPAT=50\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	inj.SetEnv("BASH_ENV=" + rc)
@@ -1828,6 +1829,9 @@ func scenarioFullDisk(t *testing.T, b host.Backend) {
 		t.Errorf("running = %+v, want %s", p.Running, req.ID)
 	}
 	wantContains(t, "log", r.logText(req.ID), "started")
+	if sts, err := r.c.Wait(t.Context(), runner.WaitRequest{IDs: []string{req.ID}}); err != nil || len(sts) != 1 || sts[0].State != "running" {
+		t.Errorf("wait = %+v, %v; want the running job", sts, err)
+	}
 	if ch, err := r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "^start", TailLines: 1}); err != nil || decode(t, ch.DataB64) != "started\n" {
 		t.Errorf("filtered log = %+v, %v", ch, err)
 	}

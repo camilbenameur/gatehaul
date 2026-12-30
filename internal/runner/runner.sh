@@ -918,7 +918,8 @@ cmd_wait() {
   if [ -z "$raw" ]; then
     die bad_request "missing ids"
   fi
-  IFS=, read -ra ids <<<"$raw" || true
+  # Not a here-string: bash 5.0 writes it to a file, which a full disk refuses.
+  mapfile -t -d , ids < <(printf '%s' "$raw")
   if [ "${#ids[@]}" -gt 64 ]; then
     die bad_request "too many ids"
   fi
