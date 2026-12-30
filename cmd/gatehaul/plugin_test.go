@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/camilbenameur/gatehaul/internal/ctl"
+	"github.com/camilbenameur/gatehaul/internal/job"
 )
 
 // The repository is also a Claude Code plugin and marketplace. These tests keep
@@ -164,6 +165,16 @@ func TestOlderReleasesRefuseLessIsStated(t *testing.T) {
 		if !stated {
 			t.Errorf("%s does not say, with the list of refused paths, that releases up to v0.1.0-alpha.5 refuse less", path)
 		}
+	}
+}
+
+// TestUnreadRatchetIsStated: releases up to v0.1.0-alpha.5 stored the ratchet
+// of a ref given by name under git's "--end-of-options". It is not read any
+// more, so a lower test count can pass once: the specification must say it.
+func TestUnreadRatchetIsStated(t *testing.T) {
+	old := "refs/gatehaul/ratchet/" + job.BranchKey("--end-of-options")
+	if !strings.Contains(string(readRepoFile(t, "docs/SPEC.md")), old) {
+		t.Errorf("docs/SPEC.md does not name %s, the ratchet that is no longer read", old)
 	}
 }
 
