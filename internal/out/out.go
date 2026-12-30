@@ -181,8 +181,26 @@ func WriteJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
+// SafeText replaces what could move the cursor or start a line in text that
+// comes from a host, a job, gh or git: C0 and C1 control characters, and the
+// Unicode line separators.
+func SafeText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
+// OneLine is SafeText with every run of white space turned into one space.
+func OneLine(s string) string {
+	return SafeText(strings.Join(strings.Fields(s), " "))
+}
+
 // WriteError prints an error for humans (text) or agents (JSON). The text form
-// always ends with a "Fix:" line when a fix is known.
+// always ends with a "Fix:" line when a fix is known. The message is put on one
+// line: it may quote a host, and a second line could pass for another "Fix:".
 func WriteError(w io.Writer, asJSON bool, e *Error) {
 	if asJSON {
 		_ = WriteJSON(w, struct {
@@ -194,7 +212,7 @@ func WriteError(w io.Writer, asJSON bool, e *Error) {
 		}{true, e.Code, e.Message, e.Fix, e.ID})
 		return
 	}
-	fmt.Fprintf(w, "error: %s\n", e.Message)
+	fmt.Fprintf(w, "error: %s\n", OneLine(e.Message))
 	if e.Fix != "" {
 		fmt.Fprintf(w, "Fix: %s\n", e.Fix)
 	}

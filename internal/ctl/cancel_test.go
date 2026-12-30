@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/camilbenameur/gatehaul/internal/host"
 	"github.com/camilbenameur/gatehaul/internal/job"
 	"github.com/camilbenameur/gatehaul/internal/out"
 	"github.com/camilbenameur/gatehaul/internal/runner"
@@ -279,7 +280,7 @@ func TestCancelOnAGoneOrRecreatedHostRecordsTheJobAsLost(t *testing.T) {
 	var rep CancelReport
 	code := gone.c.Cancel(context.Background(), CancelOptions{ID: mineID, JSON: true})
 	decode(t, gone.stdout, &rep)
-	if code != out.ExitOK || rep.State != "lost" || rep.Code != "host_gone" {
+	if code != out.ExitOK || rep.State != "lost" || rep.Code != "host_gone" || rep.Next != "" {
 		t.Fatalf("gone: exit %d, report %+v", code, rep)
 	}
 	h := running(1)
@@ -288,5 +289,67 @@ func TestCancelOnAGoneOrRecreatedHostRecordsTheJobAsLost(t *testing.T) {
 	seedHost(t, replaced, mineID, 1, "cs-old")
 	if code := replaced.c.Cancel(context.Background(), CancelOptions{ID: mineID}); code != out.ExitOK || !strings.Contains(replaced.stdout.String(), "state=lost") || !strings.Contains(replaced.stdout.String(), "code=host_replaced") {
 		t.Fatalf("recreated: exit %d, stdout %q", code, replaced.stdout.String())
+	}
+}
+
+func TestCancelNeverSuggestsToRunTheCommandAgain(t *testing.T) {
+	recreated := running(1)
+	recreated.Name = "cs-new"
+	for name, hosts := range map[string][]host.Host{"gone": nil, "recreated": {recreated}} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, hosts...)
+			seedHost(t, e, mineID, 1, "cs-old")
+			for range 2 { // the second call finds the job recorded lost
+				if code := e.c.Cancel(context.Background(), CancelOptions{ID: mineID}); code != out.ExitOK {
+					t.Fatalf("exit %d, stderr %q", code, e.stderr.String())
+				}
+			}
+			if s := e.stdout.String(); strings.Count(s, "state=lost") != 2 || strings.Contains(s, "next:") {
+				t.Errorf("stdout %q", s)
+			}
+		})
+	}
+}
+
+// A gate whose command succeeded is green only by its verdict, which cancel
+// reads and never computes, whether the job had ended before or during the call.
+func TestCancelOfASucceededGateThatIsNotGreen(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		verdict *GateReport
+		next    string
+		note    string
+		code    string
+	}{
+		{"none yet", nil, "gatehaul wait " + mineID, "; the gate has no verdict yet: it is not green", ""},
+		{"false green", &GateReport{Verdict: "false_green", Exit: out.ExitFalseGreen, Code: out.CodeZeroTests},
+			"gatehaul log " + mineID, "; the gate is not green", "zero_tests"},
+		{"green", &GateReport{Verdict: "green"}, "", "", ""},
+	} {
+		for _, cached := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s cached=%v", tc.name, cached), func(t *testing.T) {
+				e := newEnv(t, running(1))
+				done := runner.JobStatus{Schema: 1, ID: mineID, State: "succeeded", HostID: "hid-1"}
+				err := e.cache.SaveDispatch(job.Dispatch{ID: mineID, Repo: "o/r", Host: "gatehaul-1", HostNum: 1, HostID: "hid-1",
+					Ref: "refs/heads/main", Key: "main-abcdef", SHA: headSHA, Kind: runner.KindRun, Cmd: "make test", Gate: &job.GateSpec{Parser: "auto"}})
+				if err == nil && cached {
+					err = e.cache.SaveStatus(done)
+				}
+				if err == nil && tc.verdict != nil {
+					err = e.cache.SaveVerdict(mineID, tc.verdict)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.api.cancelFn = func(string) (runner.JobStatus, error) { return done, nil }
+				code := e.c.Cancel(context.Background(), CancelOptions{ID: mineID, JSON: true})
+				var rep CancelReport
+				decode(t, e.stdout, &rep)
+				want := "it was already succeeded: nothing to cancel" + tc.note
+				if code != out.ExitOK || rep.Next != tc.next || rep.Note != want || rep.Code != tc.code || len(e.git.Calls()) != 0 {
+					t.Errorf("exit %d, report %+v, git calls %v", code, rep, e.git.Calls())
+				}
+			})
+		}
 	}
 }

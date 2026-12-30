@@ -81,7 +81,7 @@ func (c *Controller) Down(ctx context.Context, o DownOptions) int {
 	for _, r := range rows {
 		line := fmt.Sprintf("%s: %s", r.Host, r.Action)
 		if r.Reason != "" {
-			line += ": " + r.Reason
+			line += ": " + oneLine(r.Reason)
 		}
 		fmt.Fprintln(c.Stdout, line)
 		if r.Fix != "" {

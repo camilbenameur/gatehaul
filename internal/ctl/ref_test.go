@@ -118,9 +118,6 @@ func TestRerunNamesTheBranchThatIsNotCheckedOutAnyMore(t *testing.T) {
 	e.api.waitFn = func(r runner.WaitRequest) ([]runner.JobStatus, error) {
 		return []runner.JobStatus{{Schema: 1, ID: r.IDs[0], State: "running", HostID: "another-host"}}, nil
 	}
-	e.api.cancelFn = func(id string) (runner.JobStatus, error) {
-		return runner.JobStatus{Schema: 1, ID: id, State: "running", HostID: "another-host"}, nil
-	}
 	check := func(id, want string) {
 		t.Helper()
 		for _, c := range []struct {
@@ -130,7 +127,6 @@ func TestRerunNamesTheBranchThatIsNotCheckedOutAnyMore(t *testing.T) {
 			{"status", func() int { return e.c.Status(context.Background(), StatusOptions{ID: id}) }},
 			{"wait", func() int { return e.c.Wait(context.Background(), WaitOptions{IDs: []string{id}}) }},
 			{"status, ended", func() int { return e.c.Status(context.Background(), StatusOptions{ID: id}) }},
-			{"cancel", func() int { return e.c.Cancel(context.Background(), CancelOptions{ID: id}) }},
 		} {
 			e.reset()
 			c.run()

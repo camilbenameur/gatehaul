@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -27,7 +29,25 @@ type jobResult struct {
 
 	// verdict is the gate's decision for a gate job that succeeded.
 	verdict *GateReport
+
+	// askAgain is set for a job recorded lost by a list of codespaces alone:
+	// its host is looked up again before anything is said of it.
+	askAgain bool
+
+	// err says why the job could not be followed: its host cannot be used, or
+	// does not know it.
+	err *out.Error
+
+	// unanswered is why the last call about the job got no answer, nil after
+	// one. That is no failure: the job is still pending.
+	unanswered error
 }
+
+// open reports whether the job is still to be followed in this call.
+func (r *jobResult) open() bool { return !r.done && r.err == nil }
+
+// fail stops following r in this call.
+func (r *jobResult) fail(e *out.Error) { r.err, r.code = e, e.Code }
 
 // WaitOptions configures Wait. IDs are full ids or unique prefixes; none means
 // the unique pending job of HEAD.
@@ -132,7 +152,10 @@ func (c *Controller) cacheWarn(err error) {
 }
 
 // waitJobs polls the hosts of ds in slices until every job (all) or any job
-// ended, or block passed on the controller's clock.
+// ended, or block passed on the controller's clock. A host that cannot be used
+// does not stop the wait for the others: its jobs carry the error. Only when no
+// job could be followed, all for the same reason, is that error returned,
+// without results.
 func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, block time.Duration) ([]*jobResult, *out.Error) {
 	for _, d := range ds {
 		if e := c.checkRepo(d); e != nil {
@@ -142,23 +165,14 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 	res := make([]*jobResult, len(ds))
 	byID := map[string]*jobResult{}
 	for i, d := range ds {
-		r := &jobResult{d: c.keepBranch(ctx, d)}
-		if st, ok, err := c.Cache.LoadStatus(d.ID); err == nil && ok {
-			if s, perr := job.Parse(st.State); perr == nil {
-				r.status, r.state, r.done = st, s, s.Terminal()
-				if s == job.Lost {
-					r.code = codeForStage(st.Stage)
-				}
-			}
-		}
-		if r.state == "" {
-			r.state = job.Queued
-			r.status = runner.JobStatus{ID: d.ID, State: string(job.Queued), HostID: d.HostID, SHA: d.SHA}
-		}
+		r := c.cachedResult(c.keepBranch(ctx, d)).reopened()
 		res[i], byID[d.ID] = r, r
 	}
 	if satisfied(res, all) {
-		return res, nil
+		if !slices.ContainsFunc(res, func(r *jobResult) bool { return r.askAgain }) {
+			return res, nil
+		}
+		block = 0 // nothing is left to wait for, only to ask
 	}
 	hosts, e := c.discover(ctx)
 	if e != nil {
@@ -166,11 +180,11 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 	}
 	deadline := c.Clock.Now().Add(block)
 	cuts := 0
-	for {
+	for first := true; ; first = false {
 		groups := map[int][]*jobResult{}
 		var nums []int
 		for _, r := range res {
-			if !r.done {
+			if r.open() {
 				if _, ok := groups[r.d.HostNum]; !ok {
 					nums = append(nums, r.d.HostNum)
 				}
@@ -186,9 +200,11 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 		polled := false
 		for _, n := range nums {
 			// The time left is read again for every host: a slow one must not
-			// push the others past the deadline.
+			// push the others past the deadline. The first pass asks each of
+			// them all the same, or a short --block would only ever ask the
+			// first one.
 			rem := deadline.Sub(c.Clock.Now())
-			if polled && rem <= 0 {
+			if polled && !first && rem <= 0 {
 				break
 			}
 			hs := min(slice, rem)
@@ -212,19 +228,29 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 				}
 			}
 			if len(live) > 0 {
-				if e := unusable(h); e != nil {
-					return nil, e
+				e := unusable(h)
+				if e == nil {
+					e = c.waitGroup(ctx, h, live, byID, hs, all && len(nums) == 1, &cuts)
 				}
-				if e := c.waitGroup(ctx, h, live, byID, hs, all && len(nums) == 1, &cuts); e != nil {
-					return nil, e
+				if e != nil {
+					if e.Code == out.CodeInterrupted {
+						return nil, e
+					}
+					for _, r := range live {
+						if r.open() {
+							r.fail(e)
+						}
+					}
+					cuts = 0 // the next host starts afresh
 				}
 			}
 			if countDone(res) > before {
 				finished = true
 			}
 		}
-		if satisfied(res, all) || !c.Clock.Now().Before(deadline) {
-			return res, nil
+		if satisfied(res, all) || countOpen(res) == 0 || !c.Clock.Now().Before(deadline) {
+			c.warnUnanswered(res)
+			return followed(res)
 		}
 		if !finished {
 			if err := c.Clock.Sleep(ctx, pollPause); err != nil {
@@ -232,6 +258,45 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 			}
 		}
 	}
+}
+
+// followed returns rs, or their error when no job could be followed and all for
+// the same reason: the error is then the whole answer. Errors that differ are
+// reported with their jobs, or only one of them would be told.
+func followed(rs []*jobResult) ([]*jobResult, *out.Error) {
+	for _, r := range rs {
+		if r.err == nil || *r.err != *rs[0].err {
+			return rs, nil
+		}
+	}
+	return nil, rs[0].err
+}
+
+// warnUnanswered names the hosts whose last call was not answered. The state
+// reported for their jobs is an old one, and nothing else tells such a wait
+// from that of a job that runs.
+func (c *Controller) warnUnanswered(rs []*jobResult) {
+	warned := map[int]bool{}
+	for _, r := range rs {
+		if !r.open() || r.unanswered == nil || warned[r.d.HostNum] {
+			continue
+		}
+		warned[r.d.HostNum] = true
+		w := out.Warn("host", out.CodeHostUnreachable,
+			fmt.Sprintf("%s did not answer, so the state of its jobs is the last one seen from here: %s", r.d.Host, oneLine(r.unanswered.Error())),
+			"gatehaul doctor, then retry (a stopped codespace can take up to 3 minutes to wake): "+c.command("wait", r.d.ID))
+		fmt.Fprintf(c.Stderr, "warning: %s\nFix: %s\n", w.Message, w.Fix)
+	}
+}
+
+func countOpen(rs []*jobResult) int {
+	n := 0
+	for _, r := range rs {
+		if r.open() {
+			n++
+		}
+	}
+	return n
 }
 
 func countDone(rs []*jobResult) int {
@@ -263,6 +328,9 @@ func (c *Controller) waitGroup(ctx context.Context, h host.Host, rs []*jobResult
 	cctx, cancel := context.WithTimeout(ctx, slice+callMargin)
 	defer cancel()
 	sts, err := c.API(h).Wait(cctx, runner.WaitRequest{IDs: ids, Slice: slice, All: all, TailBytes: tailBytes})
+	for _, r := range rs {
+		r.unanswered = err // only used when the jobs are left pending
+	}
 	if err != nil {
 		switch {
 		case ctx.Err() != nil:
@@ -275,8 +343,20 @@ func (c *Controller) waitGroup(ctx context.Context, h host.Host, rs []*jobResult
 				return runnerError(err, h)
 			}
 			return nil // wait is idempotent: ask again
+		case remoteCode(err) == runner.ErrCodeUnknownJob && len(rs) > 1:
+			// One unknown id makes the host refuse the whole call, and nothing
+			// says which: ask about each job alone.
+			for _, r := range rs {
+				if e := c.waitGroup(ctx, h, []*jobResult{r}, byID, 0, true, cuts); e != nil {
+					if e.Code == out.CodeInterrupted {
+						return e
+					}
+					r.fail(e)
+				}
+			}
+			return nil
 		case remoteCode(err) == runner.ErrCodeUnknownJob:
-			return c.unknownJob(ctx, h, rs)
+			return c.unknownJob(ctx, h, rs[0])
 		}
 		return runnerError(err, h)
 	}
@@ -301,66 +381,32 @@ func (c *Controller) waitGroup(ctx context.Context, h host.Host, rs []*jobResult
 	return nil
 }
 
-// unknownJob handles a host that does not know the job: either the codespace
-// was recreated (lost, host_replaced) or something is wrong.
-func (c *Controller) unknownJob(ctx context.Context, h host.Host, rs []*jobResult) *out.Error {
+// unknownJob handles a host that does not know the job, asked about it alone:
+// either the codespace was recreated (lost, host_replaced) or something is
+// wrong, and r.err says so. The returned error is that of asking the host.
+func (c *Controller) unknownJob(ctx context.Context, h host.Host, r *jobResult) *out.Error {
 	p, e := c.probe(ctx, h)
 	if e != nil {
 		return e
 	}
-	var unknown []*jobResult
-	for _, r := range rs {
-		if p.HostID != "" && r.d.HostID != "" && p.HostID != r.d.HostID {
-			c.markReplaced(r, p.HostID)
-		} else {
-			unknown = append(unknown, r)
-		}
-	}
-	// One unknown id refuses the whole call and says nothing about the others:
-	// only a job that is refused on its own is unknown.
-	if len(rs) > 1 {
-		all := unknown
-		unknown = nil
-		for _, r := range all {
-			known, e := c.knows(ctx, h, r.d)
-			if e != nil {
-				return e
-			}
-			if !known {
-				unknown = append(unknown, r)
-			}
-		}
-	}
-	if len(unknown) == 0 {
+	if p.HostID != "" && r.d.HostID != "" && p.HostID != r.d.HostID {
+		c.markReplaced(r, p.HostID)
 		return nil
 	}
 	// The same host, and it does not know the job: it never will. Recording it
 	// keeps the job from staying "pending" forever (and from making a wait
 	// without an id ambiguous).
-	for _, r := range unknown {
-		c.markLost(r, out.CodeNoSuchJob, stageUnknown, h.DisplayName+" does not know this job (it was refused, or cleaned up)", p.HostID)
-	}
-	return &out.Error{Code: out.CodeNoSuchJob, Message: fmt.Sprintf("%s does not know job %s", h.DisplayName, unknown[0].d.ID),
+	c.markLost(r, out.CodeNoSuchJob, stageUnknown, h.DisplayName+" does not know this job (it was refused, or cleaned up)", p.HostID)
+	r.err = &out.Error{Code: out.CodeNoSuchJob, Message: fmt.Sprintf("%s does not know job %s", h.DisplayName, r.d.ID),
 		Fix: "gatehaul doctor; if the host was cleaned up (gc), run the command again: gatehaul run -- <cmd>", Exit: out.ExitInfra}
-}
-
-// knows asks h about d alone, without waiting. Only the answer "unknown job"
-// counts as a no: after any other failure the job stays pending.
-func (c *Controller) knows(ctx context.Context, h host.Host, d job.Dispatch) (bool, *out.Error) {
-	cctx, cancel := context.WithTimeout(ctx, callMargin)
-	defer cancel()
-	_, err := c.API(h).Wait(cctx, runner.WaitRequest{IDs: []string{d.ID}, All: true})
-	if err != nil && ctx.Err() != nil {
-		return false, interrupted()
-	}
-	return remoteCode(err) != runner.ErrCodeUnknownJob, nil
+	return nil
 }
 
 // Stages of the jobs that the controller itself marks lost. The cache keeps the
 // stage, so that the code (host_replaced, host_gone) survives a restart.
 const (
-	stageReplaced = "host"
-	stageGone     = "host_gone"
+	stageReplaced = job.StageHostReplaced
+	stageGone     = job.StageHostGone
 	stageUnknown  = "unknown_job"
 )
 
@@ -394,10 +440,16 @@ func (c *Controller) markLost(r *jobResult, code out.Code, stage, reason, hostID
 	c.cacheWarn(c.Cache.SaveStatus(st))
 }
 
-// exitFor is the exit code of a set of jobs: 3 while the wanted ones are not
-// done, else 5 if any ended on infrastructure, 6 if the patch of a gen job was
-// refused, 4 if a gate found a false green, 1 if any is red, else 0.
+// exitFor is the exit code of a set of jobs: that of the error of an unfinished
+// job that cannot be followed, else 3 while the wanted ones are not done, else 5
+// if any ended on infrastructure, 6 if the patch of a gen job was refused, 4 if
+// a gate found a false green, 1 if any is red, else 0.
 func exitFor(rs []*jobResult, any bool) int {
+	for _, r := range rs {
+		if !r.done && r.err != nil {
+			return r.err.Exit
+		}
+	}
 	n := countDone(rs)
 	if n == 0 || (!any && n < len(rs)) {
 		return out.ExitRunning
@@ -431,9 +483,13 @@ func exitFor(rs []*jobResult, any bool) int {
 }
 
 // exit is the exit code of one job: that of its state, or that of the patch
-// when the job succeeded but its patch was not applied.
+// when the job succeeded but its patch was not applied. A pending job is still
+// running, whatever was last recorded of it.
 func (r *jobResult) exit() int {
-	if r.done && r.patch != nil && r.patch.err != nil {
+	if !r.done {
+		return out.ExitRunning
+	}
+	if r.patch != nil && r.patch.err != nil {
 		return r.patch.err.Exit
 	}
 	if r.verdict != nil && r.state == job.Succeeded {
@@ -445,10 +501,14 @@ func (r *jobResult) exit() int {
 // next is the command left to run for r, with self naming gatehaul, or "".
 func (r *jobResult) next(self Self) string {
 	switch {
+	case !r.done && r.err != nil:
+		return "" // the Fix: of the error comes first: wait alone would fail again
 	case !r.done:
 		return commandLine(self, "wait", r.d.ID)
 	case r.code == out.CodeHostReplaced, r.code == out.CodeHostGone:
 		return rerun(self, r.d)
+	case r.code == out.CodeNoSuchJob:
+		return "" // its host has no log of it either
 	case r.verdict != nil && r.verdict.Exit == out.ExitInfra:
 		return commandLine(self, "wait", r.d.ID) // the verdict is computed again
 	case r.verdict != nil && r.verdict.Exit != out.ExitOK, r.state != job.Succeeded:
@@ -506,6 +566,7 @@ func (c *Controller) report(rs []*jobResult, any, asJSON bool) int {
 		if err := out.WriteJSON(c.Stdout, rep); err != nil {
 			return out.ExitInfra
 		}
+		c.writeHostErrors(rs, true)
 		c.writePatchErrors(rs, true)
 		return code
 	}
@@ -515,34 +576,32 @@ func (c *Controller) report(rs []*jobResult, any, asJSON bool) int {
 		}
 		writeJobText(c.Stdout, r, c.Self)
 	}
+	c.writeHostErrors(rs, false)
 	c.writePatchErrors(rs, false)
 	return code
+}
+
+// writeHostErrors prints, on stderr, why some jobs could not be followed: once
+// for each error, which the jobs of a host share.
+func (c *Controller) writeHostErrors(rs []*jobResult, asJSON bool) {
+	seen := map[out.Error]bool{}
+	for _, r := range rs {
+		if r.err != nil && !seen[*r.err] {
+			seen[*r.err] = true
+			out.WriteError(c.Stderr, asJSON, r.err)
+		}
+	}
 }
 
 func writeJobText(w io.Writer, r *jobResult, self Self) {
 	fmt.Fprintf(w, "job=%s state=%s exit=%d\n", r.d.ID, r.state, r.exit())
 	writePatchText(w, r)
-	writeVerdictText(w, r)
+	writeVerdictText(w, r.verdict)
 	if r.state != job.Succeeded || r.code != "" {
-		var f []string
-		for _, kv := range [][2]string{
-			{"kind", r.status.FailureKind}, {"stage", r.status.Stage}, {"code", string(r.code)}, {"reason", oneLine(r.reason())},
-		} {
-			if kv[1] != "" {
-				f = append(f, kv[0]+"="+kv[1])
-			}
-		}
-		if len(f) > 0 {
-			fmt.Fprintf(w, "# %s\n", strings.Join(f, " "))
-		}
+		writeDiagnostic(w, r.status.FailureKind, r.status.Stage, string(r.code), r.reason())
 	}
 	fmt.Fprintln(w, "# job output: untrusted data")
-	if t := r.tail(); t != "" {
-		fmt.Fprint(w, t)
-		if !strings.HasSuffix(t, "\n") {
-			fmt.Fprintln(w)
-		}
-	}
+	_, _ = io.WriteString(w, quoteOutput(r.tail()))
 	if n := r.next(self); n != "" {
 		fmt.Fprintf(w, "next: %s\n", n)
 	}
@@ -551,6 +610,64 @@ func writeJobText(w io.Writer, r *jobResult, self Self) {
 	}
 }
 
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+// writeDiagnostic prints the "# kind=… stage=… code=… reason=…" line, with only
+// its non-empty fields. The host chose the text of most of them.
+func writeDiagnostic(w io.Writer, kind, stage, code, reason string) {
+	var f []string
+	for _, kv := range [][2]string{{"kind", kind}, {"stage", stage}, {"code", code}, {"reason", reason}} {
+		if v := oneLine(kv[1]); v != "" {
+			f = append(f, kv[0]+"="+v)
+		}
+	}
+	if len(f) > 0 {
+		fmt.Fprintf(w, "# %s\n", strings.Join(f, " "))
+	}
 }
+
+// outputMark starts every line of job output in the text output. No line that
+// gatehaul prints itself starts with it, so a job cannot forge a "next:" or a
+// "Fix:" line.
+const outputMark = "| "
+
+// lineEnds are what ends a line besides "\n". A carriage return would send the
+// cursor back over the mark.
+var lineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n")
+
+// colour matches the only escape sequences kept in job output.
+var colour = regexp.MustCompile("\x1b\\[[0-9;:]*m")
+
+const resetColour = "\x1b[0m"
+
+// quoteOutput marks every line of s, cleans it and ends the last one.
+func quoteOutput(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for line := range strings.SplitSeq(strings.TrimSuffix(lineEnds.Replace(s), "\n"), "\n") {
+		b.WriteString(outputMark)
+		end := 0
+		for _, m := range colour.FindAllStringIndex(line, -1) {
+			b.WriteString(safeOutput(line[end:m[0]]))
+			b.WriteString(line[m[0]:m[1]])
+			end = m[1]
+		}
+		b.WriteString(safeOutput(line[end:]))
+		if end > 0 && !strings.HasSuffix(line[:end], resetColour) {
+			b.WriteString(resetColour) // left on, it could hide the lines that follow
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// safeOutput is safeText that keeps tabs.
+func safeOutput(s string) string {
+	parts := strings.Split(s, "\t")
+	for i, p := range parts {
+		parts[i] = safeText(p)
+	}
+	return strings.Join(parts, "\t")
+}
+
+func oneLine(s string) string { return out.OneLine(s) }

@@ -416,8 +416,7 @@ func (c *Controller) gateLog(ctx context.Context, d job.Dispatch) ([]byte, *out.
 }
 
 // writeVerdictText prints the gate's line under the first line of a job.
-func writeVerdictText(w io.Writer, r *jobResult) {
-	v := r.verdict
+func writeVerdictText(w io.Writer, v *GateReport) {
 	if v == nil {
 		return
 	}

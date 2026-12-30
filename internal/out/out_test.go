@@ -41,6 +41,14 @@ func TestWriteErrorText(t *testing.T) {
 	}
 }
 
+func TestWriteErrorKeepsTheMessageOnOneLine(t *testing.T) {
+	var b bytes.Buffer
+	WriteError(&b, false, &Error{Message: "gatehaul-1: x\nFix: evil\u2028\x1b[2J\u009b\x7f", Fix: "gatehaul run -- 'a\nb'"})
+	if got, want := b.String(), "error: gatehaul-1: x Fix: evil ?[2J??\nFix: gatehaul run -- 'a\nb'\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestWriteErrorJSON(t *testing.T) {
 	var b bytes.Buffer
 	WriteError(&b, true, &Error{Code: CodeScopeMissing, Message: "no scope", Fix: "gh auth refresh -s codespace"})

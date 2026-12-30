@@ -270,7 +270,7 @@ func TestRunHappyPath(t *testing.T) {
 	if !strings.HasPrefix(lines[0], "job=1-") || !strings.HasSuffix(lines[0], " state=succeeded exit=0") {
 		t.Fatalf("first line %q", lines[0])
 	}
-	if !strings.Contains(e.stdout.String(), "# job output: untrusted data\nok\n") || strings.Contains(e.stdout.String(), "next:") {
+	if !strings.Contains(e.stdout.String(), "# job output: untrusted data\n| ok\n") || strings.Contains(e.stdout.String(), "next:") {
 		t.Fatalf("stdout %q", e.stdout.String())
 	}
 	if len(e.api.submits) != 1 {
@@ -567,7 +567,7 @@ func TestLogPrintsTheChunkWithACursor(t *testing.T) {
 		t.Fatalf("exit %d; stderr %q", code, e.stderr.String())
 	}
 	s := e.stdout.String()
-	if !strings.Contains(s, "cursor=99") || !strings.Contains(s, "# job output: untrusted data\nFAIL x\n") || !strings.Contains(s, "next: gatehaul log "+id+" --since 99") {
+	if !strings.Contains(s, "cursor=99") || !strings.Contains(s, "# job output: untrusted data\n| FAIL x\n") || !strings.Contains(s, "next: gatehaul log "+id+" --since 99") {
 		t.Fatalf("stdout %q", s)
 	}
 }
