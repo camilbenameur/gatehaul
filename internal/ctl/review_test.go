@@ -292,6 +292,49 @@ func TestAHostThatIsListedAgainIsFoundWithoutAnID(t *testing.T) {
 	}
 }
 
+// With --any, a job that has already ended is enough to return, but not to
+// report as pending one that nothing was asked about.
+func TestWaitAnyStillAsksAboutAJobLostByAList(t *testing.T) {
+	b := "2-01JB0000000000000000000002"
+	for name, tc := range map[string]struct {
+		hosts []host.Host
+		exit  int
+		state string
+		asked int
+	}{
+		"still absent": {[]host.Host{running(2)}, out.ExitInfra, "lost", 0},
+		"listed again": {[]host.Host{running(1), running(2)}, out.ExitOK, "running", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, tc.hosts...)
+			seedHost(t, e, mineID, 1, "cs-1")
+			seedHost(t, e, b, 2, "cs-2")
+			for _, st := range []runner.JobStatus{
+				{Schema: 1, ID: mineID, State: "lost", Stage: stageGone, HostID: "hid-1"},
+				{Schema: 1, ID: b, State: "succeeded", HostID: "hid-1"},
+			} {
+				if err := e.cache.SaveStatus(st); err != nil {
+					t.Fatal(err)
+				}
+			}
+			asked := 0
+			e.api.waitFn = func(r runner.WaitRequest) ([]runner.JobStatus, error) {
+				asked++
+				if r.Slice > time.Second {
+					t.Errorf("slice %v: nothing is left to wait for", r.Slice)
+				}
+				return []runner.JobStatus{{Schema: 1, ID: mineID, State: "running", HostID: "hid-1"}}, nil
+			}
+			code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{mineID, b}, Any: true, Block: time.Minute, JSON: true})
+			var rep Report
+			decode(t, e.stdout, &rep)
+			if j := jobByID(t, rep, mineID); code != tc.exit || j.State != tc.state || asked != tc.asked {
+				t.Errorf("exit %d, job %+v, asked %d times", code, j, asked)
+			}
+		})
+	}
+}
+
 func TestWaitJobOfADeletedHostDoesNotFailTheOtherJobs(t *testing.T) {
 	e := newEnv(t, running(2)) // gatehaul-1 no longer exists
 	a, b := "1-01JB0000000000000000000001", "2-01JB0000000000000000000002"

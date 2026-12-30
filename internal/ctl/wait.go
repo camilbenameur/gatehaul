@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +29,10 @@ type jobResult struct {
 
 	// verdict is the gate's decision for a gate job that succeeded.
 	verdict *GateReport
+
+	// askAgain is set for a job recorded lost by a list of codespaces alone:
+	// its host is looked up again before anything is said of it.
+	askAgain bool
 
 	// err says why the job could not be followed: its host cannot be used, or
 	// does not know it.
@@ -163,7 +168,10 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 		res[i], byID[d.ID] = r, r
 	}
 	if satisfied(res, all) {
-		return res, nil
+		if !slices.ContainsFunc(res, func(r *jobResult) bool { return r.askAgain }) {
+			return res, nil
+		}
+		block = 0 // nothing is left to wait for, only to ask
 	}
 	hosts, e := c.discover(ctx)
 	if e != nil {

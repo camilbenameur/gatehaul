@@ -137,7 +137,9 @@ func (r *jobResult) reopened() *jobResult {
 	if !job.LostByList(r.status) {
 		return r
 	}
-	return queuedResult(r.d)
+	n := queuedResult(r.d)
+	n.askAgain = true
+	return n
 }
 
 // cancelOn asks host h to cancel r and records what it answers in r and in the
