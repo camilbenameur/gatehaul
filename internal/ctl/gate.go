@@ -21,8 +21,10 @@ import (
 const stageVerdict = "verdict"
 
 // maxGateLogCalls bounds the log chunks read for one verdict: the log of a job
-// holds at most runner.MaxLogFile bytes, in chunks of runner.MaxLogChunk.
-const maxGateLogCalls = runner.MaxLogFile/runner.MaxLogChunk + 8
+// holds at most runner.MaxLogFile bytes, in chunks of runner.MaxLogChunk. A
+// chunk of a filtered log ends before a line that does not fit, so a chunk can
+// be short: three in a row hold more than one full chunk.
+const maxGateLogCalls = 3*runner.MaxLogFile/runner.MaxLogChunk + 8
 
 // GateOptions configures Gate. Cmd may be empty: the gate is then the one
 // detected from the project files (Go, or pytest). Parser is only for an

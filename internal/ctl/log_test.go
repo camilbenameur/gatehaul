@@ -8,6 +8,7 @@ import (
 
 	"github.com/camilbenameur/gatehaul/internal/clock"
 	"github.com/camilbenameur/gatehaul/internal/host"
+	"github.com/camilbenameur/gatehaul/internal/job"
 	"github.com/camilbenameur/gatehaul/internal/out"
 	"github.com/camilbenameur/gatehaul/internal/runner"
 )
@@ -53,5 +54,26 @@ func TestLogNextKeepsTheFilter(t *testing.T) {
 	}
 	if want := "\nnext: gatehaul log " + id + ` --since 99 --grep 'it'\''s|FAIL'` + "\n"; !strings.Contains(e.stdout.String(), want) {
 		t.Fatalf("stdout %q, want it to contain %q", e.stdout.String(), want)
+	}
+}
+
+// Matching lines a little longer than half an answer come one to a call: a log
+// of runner.MaxLogFile bytes of them is still read to its end.
+func TestGateReadsALogOfLongMatchingLines(t *testing.T) {
+	e := newEnv(t, running(1))
+	id := "1-01JB0000000000000000000001"
+	seed(t, e, id, headSHA)
+	d, err := e.cache.LoadDispatch(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Gate = &job.GateSpec{Nonce: "ab12"}
+	const lines = runner.MaxLogFile / (runner.MaxLogChunk/2 + 1)
+	e.api.logFn = func(r runner.LogRequest) (runner.LogChunk, error) {
+		return runner.LogChunk{Schema: 1, ID: id, DataB64: b64("x\n"), Cursor: r.Since + 1, Truncated: r.Since+1 < lines}, nil
+	}
+	data, fail := e.c.gateLog(context.Background(), d)
+	if fail != nil || len(data) != 2*lines {
+		t.Fatalf("%d bytes, %v; want %d lines", len(data), fail, lines)
 	}
 }
