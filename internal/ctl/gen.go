@@ -272,10 +272,9 @@ func (c *Controller) patchLocked(ctx context.Context, r *jobResult, expected str
 		p.sha = expected
 	}
 	if !rep.OK() {
-		fix := "the patch was not applied; review the listed paths, change the command so it does not write them, " +
-			"or rerun with --allow-sensitive if a sensitive path is expected: " + c.command("apply", id, "--allow-sensitive")
 		p.err = refusal(out.CodePatchRefused, id,
-			fmt.Sprintf("the patch of job %s was refused (%d problem(s)) and nothing was applied", id, len(rep.Problems)), fix)
+			fmt.Sprintf("the patch of job %s was refused (%d problem(s)) and nothing was applied", id, len(rep.Problems)),
+			refusedFix(c.Self, r.d, rep.Problems))
 		return p
 	}
 	if e := c.checkBase(ctx, r.d, top, rep.Files); e != nil {
@@ -325,6 +324,19 @@ func (c *Controller) writePatch(ctx context.Context, r *jobResult, p *patchOutco
 	}
 	c.cacheWarn(c.Cache.SaveApplied(id, job.Applied{SHA256: p.sha, Files: paths, AppliedAt: c.Clock.Now().UTC().Format(time.RFC3339)}))
 	return p
+}
+
+// refusedFix says what to do about a refused patch. It offers
+// --allow-sensitive only when that lifts every problem.
+func refusedFix(self string, d job.Dispatch, problems []patch.Problem) string {
+	for _, p := range problems {
+		if p.Reason != patch.ReasonSensitive {
+			return "the patch was not applied; change the command, or what it runs, so that it does not make the refused changes, " +
+				"then run: " + rerun(self, d)
+		}
+	}
+	return "the patch was not applied; review the listed paths, change the command so it does not write them, " +
+		"or rerun with --allow-sensitive if a sensitive path is expected: " + commandLine(self, "apply", d.ID, "--allow-sensitive")
 }
 
 // conflictFix says what to do about a patch that does not fit. It blames a file

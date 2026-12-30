@@ -267,6 +267,36 @@ func TestGenRefusesToDeleteATrackedSymlink(t *testing.T) {
 	}
 }
 
+// --allow-sensitive lifts sensitive_refused only: a Fix line that offers it for
+// another problem leads to the same refusal again.
+func TestGenOffersAllowSensitiveOnlyWhenItLiftsEveryProblem(t *testing.T) {
+	for _, withSensitive := range []bool{false, true} {
+		name := "symlink"
+		if withSensitive {
+			name = "symlink and sensitive path"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newGenEnv(t)
+			noLink := e.sha
+			blob := strings.TrimSpace(gitIn(t, e.repo, "rev-parse", "HEAD:f.txt"))
+			gitIn(t, e.repo, "update-index", "--add", "--cacheinfo", "120000,"+blob+",link")
+			gitIn(t, e.repo, "commit", "-q", "-m", "link")
+			data := []byte(gitIn(t, e.repo, "diff", "--binary", "--full-index", "--no-renames", "HEAD", noLink))
+			if withSensitive {
+				data = append(data, e.sensitiveFile()...)
+			}
+			serveGen(e.api, data, sumHex(data))
+			if code := e.gen(genOpts("rm", "link")); code != out.ExitPatchRefused {
+				t.Fatalf("exit %d, want 6; stdout %q; stderr %q", code, e.stdout.String(), e.stderr.String())
+			}
+			got := e.stderr.String()
+			if strings.Contains(got, "--allow-sensitive") || !strings.Contains(got, "then run: gatehaul gen -- 'rm link'") {
+				t.Fatalf("stderr %q", got)
+			}
+		})
+	}
+}
+
 func TestGenAllowSensitiveLetsTheSensitivePatchThrough(t *testing.T) {
 	e := newGenEnv(t)
 	data := e.sensitiveFile()
