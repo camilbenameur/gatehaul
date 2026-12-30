@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -29,16 +30,16 @@ func (p Policy) Fingerprint() string {
 
 // Approval is the policy a person (or the first run) approved for a gate.
 //
-// FirstUse is the nonce of the job that approved the policy by being the first
-// to use it. It is there until a gate of that policy is green or a person
-// accepts it (Confirm), and while it is there that job alone can withdraw the
-// approval (Withdraw).
+// Unproven is set for an approval made by the first use of a policy, until a
+// gate of that policy is green or a person accepts it (Confirm). It holds the
+// nonces of the jobs sent under it meanwhile (Approve, Join). Each of them can
+// take its own nonce out (Withdraw), and the approval goes with the last one.
 type Approval struct {
 	Policy
-	Repo        string `json:"repo"`
-	Fingerprint string `json:"fingerprint"`
-	ApprovedAt  string `json:"approved_at"`
-	FirstUse    string `json:"first_use,omitempty"`
+	Repo        string   `json:"repo"`
+	Fingerprint string   `json:"fingerprint"`
+	ApprovedAt  string   `json:"approved_at"`
+	Unproven    []string `json:"unproven,omitempty"`
 }
 
 // Policies keeps the approved policies in the local cache, one file per
@@ -101,28 +102,51 @@ func (s Policies) Check(repo string, p Policy) (Status, Approval, error) {
 // Approve records p as the policy of the gate of repo in p.Dir. firstUse is the
 // nonce of the job that is the first to use it, or "" when a person approves.
 func (s Policies) Approve(repo string, p Policy, now time.Time, firstUse string) error {
-	return s.save(Approval{Policy: p, Repo: repo, Fingerprint: p.Fingerprint(), ApprovedAt: now.UTC().Format(time.RFC3339), FirstUse: firstUse})
+	a := Approval{Policy: p, Repo: repo, Fingerprint: p.Fingerprint(), ApprovedAt: now.UTC().Format(time.RFC3339)}
+	if firstUse != "" {
+		a.Unproven = []string{firstUse}
+	}
+	return s.save(a)
+}
+
+// Join adds the job with this nonce to the approval of the policy fingerprint,
+// if nothing has confirmed that approval yet: it then stands as long as this
+// job has not been found uncountable.
+func (s Policies) Join(repo, dir, fingerprint, nonce string) error {
+	a, ok, err := s.load(repo, dir)
+	if err != nil || !ok || nonce == "" || len(a.Unproven) == 0 || a.Fingerprint != fingerprint {
+		return err
+	}
+	a.Unproven = append(a.Unproven, nonce)
+	return s.save(a)
 }
 
 // Confirm makes the approval of the policy fingerprint final: a gate of it was
 // green, or a person accepted it. It can no longer be withdrawn.
 func (s Policies) Confirm(repo, dir, fingerprint string) error {
 	a, ok, err := s.load(repo, dir)
-	if err != nil || !ok || a.FirstUse == "" || a.Fingerprint != fingerprint {
+	if err != nil || !ok || len(a.Unproven) == 0 || a.Fingerprint != fingerprint {
 		return err
 	}
-	a.FirstUse = ""
+	a.Unproven = nil
 	return s.save(a)
 }
 
-// Withdraw forgets the approval that the job with this nonce made by being the
-// first to use its gate, and reports whether it did. Every other approval
-// stays: one that a person gave, one that was confirmed since, and one that
-// another job made.
+// Withdraw takes the job with this nonce out of the approval it was sent under,
+// and forgets that approval when no other job is left in it, which it reports.
+// Every other approval stays: one that a person gave, one that was confirmed
+// since, and one that this job was not sent under.
 func (s Policies) Withdraw(repo, dir, nonce string) (bool, error) {
 	a, ok, err := s.load(repo, dir)
-	if err != nil || !ok || nonce == "" || a.FirstUse != nonce {
+	if err != nil || !ok {
 		return false, err
+	}
+	i := slices.Index(a.Unproven, nonce)
+	if i < 0 {
+		return false, nil
+	}
+	if a.Unproven = slices.Delete(a.Unproven, i, i+1); len(a.Unproven) > 0 {
+		return false, s.save(a)
 	}
 	if err := os.Remove(s.path(repo, dir)); err != nil {
 		return false, err

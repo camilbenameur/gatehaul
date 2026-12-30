@@ -89,6 +89,40 @@ func TestDetectedGateTypedByHandIsTheSameGate(t *testing.T) {
 	}
 }
 
+// pendingGates sends the gate of o n times and leaves the jobs running.
+func (e *genEnv) pendingGates(o GateOptions, n int) []string {
+	e.t.Helper()
+	e.host("running", "")
+	var ids []string
+	for range n {
+		e.wantGate(o, out.ExitRunning, "state=running")
+		ids = append(ids, e.api.submits[len(e.api.submits)-1].ID)
+	}
+	return ids
+}
+
+// ends finishes the pending gate job id with log in it, and waits for it.
+func (e *genEnv) ends(id, log string, wantCode int, want string) {
+	e.t.Helper()
+	e.host("succeeded", log)
+	e.reset()
+	code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{id}, Block: time.Second})
+	if text := e.stdout.String() + e.stderr.String(); code != wantCode || !strings.Contains(text, want) {
+		e.t.Fatalf("wait %s: exit %d, want %d and %q\n%s", id, code, wantCode, want, text)
+	}
+}
+
+// Jobs sent one after the other, before any of them ended, under a first
+// approval: when none of them could be counted, nothing is left of it.
+func TestFirstGateSentTwiceAndNeverCountedIsForgotten(t *testing.T) {
+	e := newGenEnv(t)
+	ids := e.pendingGates(gateCmd("go test ./..."), 2)
+	e.ends(ids[0], plainOutput, out.ExitFalseGreen, "code=unverifiable")
+	e.ends(ids[1], plainOutput, out.ExitFalseGreen, "gate approval withdrawn")
+	e.host("succeeded", goPass3)
+	e.wantGate(gateCmd("go test -json ./..."), out.ExitOK, "gate: green, 3 tests")
+}
+
 // An approval that stands is never dropped: each case ends with another command
 // that must still be refused.
 func TestGateApprovalThatMustStand(t *testing.T) {
@@ -130,6 +164,15 @@ func TestGateApprovalThatMustStand(t *testing.T) {
 			if code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{id}, Block: time.Second}); code != out.ExitFalseGreen {
 				e.t.Fatalf("wait: exit %d, want 4", code)
 			}
+		}},
+		{"another job of the same gate is green after the first one could not be counted", func(e *genEnv) {
+			ids := e.pendingGates(first, 2)
+			e.ends(ids[0], plainOutput, out.ExitFalseGreen, "code=unverifiable")
+			e.ends(ids[1], goPass3, out.ExitOK, "gate: green")
+		}},
+		{"a later job of the same gate could not be counted, the first one is still running", func(e *genEnv) {
+			ids := e.pendingGates(first, 2)
+			e.ends(ids[1], plainOutput, out.ExitFalseGreen, "code=unverifiable")
 		}},
 		{"a person approved it on first use", func(e *genEnv) {
 			e.host("succeeded", plainOutput)

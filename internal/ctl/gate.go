@@ -174,6 +174,8 @@ func (c *Controller) checkPolicy(ctx context.Context, p gate.Policy, accept bool
 	if st == gate.PolicySame {
 		if accept {
 			c.cacheWarn(store.Confirm(c.Repo, p.Dir, p.Fingerprint()))
+		} else if err := store.Join(c.Repo, p.Dir, p.Fingerprint(), nonce); err != nil {
+			return c.approvalError(err)
 		}
 		return nil
 	}
@@ -188,8 +190,7 @@ func (c *Controller) checkPolicy(ctx context.Context, p gate.Policy, accept bool
 		firstUse = nonce
 	}
 	if err := store.Approve(c.Repo, p, c.Clock.Now(), firstUse); err != nil {
-		return &out.Error{Code: out.CodeCacheError, Message: "cannot record the approval of the gate: " + err.Error(),
-			Fix: "check the permissions of " + c.Cache.Dir() + " (set GATEHAUL_CACHE_DIR to move it)", Exit: out.ExitInfra}
+		return c.approvalError(err)
 	}
 	if st == gate.PolicyNew {
 		fmt.Fprintf(c.Stderr, "gate approved on first use: %s (%s, in %s)\n", p.Command, p.Parser, dirName(p.Dir))
@@ -197,6 +198,11 @@ func (c *Controller) checkPolicy(ctx context.Context, p gate.Policy, accept bool
 		fmt.Fprintf(c.Stderr, "gate change approved (--accept-drop): %s (%s, in %s)\n", p.Command, p.Parser, dirName(p.Dir))
 	}
 	return nil
+}
+
+func (c *Controller) approvalError(err error) *out.Error {
+	return &out.Error{Code: out.CodeCacheError, Message: "cannot record the approval of the gate: " + err.Error(),
+		Fix: "check the permissions of " + c.Cache.Dir() + " (set GATEHAUL_CACHE_DIR to move it)", Exit: out.ExitInfra}
 }
 
 // policyLockWait bounds the wait for the lock of the approved gates, which is
@@ -210,8 +216,8 @@ func (c *Controller) lockPolicies(ctx context.Context) (release func() error, er
 }
 
 // settlePolicy records in the approval of the gate what job d showed. After a
-// green gate it stands for good. A first gate whose
-// tests could not be counted proved nothing: its approval is withdrawn, or the
+// green gate it stands for good. A job whose tests could not be counted proved
+// nothing: when no other job holds the first approval, it is withdrawn, or the
 // corrected command would be refused as a change.
 func (c *Controller) settlePolicy(ctx context.Context, d job.Dispatch, v *GateReport) {
 	if v.Exit != out.ExitOK && v.Code != out.CodeUnverifiable {
@@ -231,7 +237,7 @@ func (c *Controller) settlePolicy(ctx context.Context, d job.Dispatch, v *GateRe
 	withdrawn, err := store.Withdraw(d.Repo, d.Dir, d.Gate.Nonce)
 	c.cacheWarn(err)
 	if withdrawn {
-		fmt.Fprintln(c.Stderr, "gate approval withdrawn: this first gate could not be counted, so the corrected command will be approved on first use")
+		fmt.Fprintln(c.Stderr, "gate approval withdrawn: no gate sent under this first approval could be counted, so the corrected command will be approved on first use")
 	}
 }
 
