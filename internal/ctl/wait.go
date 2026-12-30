@@ -493,6 +493,8 @@ func (r *jobResult) next(self string) string {
 		return commandLine(self, "wait", r.d.ID)
 	case r.code == out.CodeHostReplaced, r.code == out.CodeHostGone:
 		return rerun(self, r.d)
+	case r.code == out.CodeNoSuchJob:
+		return "" // its host has no log of it either
 	case r.verdict != nil && r.verdict.Exit == out.ExitInfra:
 		return commandLine(self, "wait", r.d.ID) // the verdict is computed again
 	case r.verdict != nil && r.verdict.Exit != out.ExitOK, r.state != job.Succeeded:

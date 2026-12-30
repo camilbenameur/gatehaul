@@ -361,6 +361,7 @@ func (c *Controller) statusReport(r *jobResult, checked bool, note string) Statu
 		rep.Next = rerun(c.Self, r.d)
 	case !r.done:
 		rep.Next = c.command("wait", r.d.ID)
+	case r.code == out.CodeNoSuchJob: // its host has no log of it either
 	case r.state != job.Succeeded, falseGreen:
 		rep.Next = c.command("log", r.d.ID)
 	case r.d.Gate != nil && r.verdict == nil:

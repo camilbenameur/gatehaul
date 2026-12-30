@@ -537,6 +537,36 @@ func TestUnknownJobDoesNotLoseTheOtherJobsOfItsHost(t *testing.T) {
 	}
 }
 
+// A host has no log of a job it does not know, so none is suggested: not by the
+// wait that finds out, nor by a later command that reads the cache.
+func TestNoNextLineForAJobItsHostDoesNotKnow(t *testing.T) {
+	e := newEnv(t, running(1))
+	seed(t, e, mineID, headSHA)
+	seed(t, e, otherID, headSHA)
+	e.api.waitFn = refuseUnknown(mineID, "succeeded")
+	ctx := context.Background()
+	for name, call := range map[string]func(){
+		"wait":       func() { e.c.Wait(ctx, WaitOptions{IDs: []string{mineID, otherID}, Block: time.Minute}) },
+		"wait again": func() { e.c.Wait(ctx, WaitOptions{IDs: []string{mineID}, Block: time.Minute}) },
+		"status":     func() { e.c.Status(ctx, StatusOptions{ID: mineID}) },
+		"cancel":     func() { e.c.Cancel(ctx, CancelOptions{ID: mineID}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name != "wait" {
+				st := runner.JobStatus{Schema: 1, ID: mineID, State: "lost", Stage: stageUnknown, HostID: "hid-1"}
+				if err := e.cache.SaveStatus(st); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.stdout.Reset()
+			call()
+			if s := e.stdout.String(); !strings.Contains(s, "state=lost") || strings.Contains(s, "next:") {
+				t.Errorf("stdout %q", s)
+			}
+		})
+	}
+}
+
 // The unknown id can be that of a job of the codespace gatehaul-1 was before it
 // was recreated.
 func TestReplacedJobDoesNotLoseTheOtherJobsOfItsHost(t *testing.T) {
