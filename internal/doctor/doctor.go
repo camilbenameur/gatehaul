@@ -10,12 +10,14 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/camilbenameur/gatehaul/internal/detect"
+	"github.com/camilbenameur/gatehaul/internal/gate"
 	"github.com/camilbenameur/gatehaul/internal/ghx"
 	"github.com/camilbenameur/gatehaul/internal/out"
 )
@@ -87,6 +89,7 @@ func Run(ctx context.Context, o Options) Report {
 	}
 
 	authOK, scopeUsable := false, false
+	tokenSource := ""
 	if !ghOK {
 		add(out.Skip("auth", "gh"))
 		add(out.Skip("scope", "gh"))
@@ -96,7 +99,7 @@ func Run(ctx context.Context, o Options) Report {
 			add(authFailure(err, h))
 			add(out.Skip("scope", "auth"))
 		} else {
-			authOK = true
+			authOK, tokenSource = true, acc.TokenSource
 			add(out.OK("auth", fmt.Sprintf("logged in to %s as %s (token from %s)", h, acc.Login, acc.TokenSource)))
 			r.Resolved["account"] = detect.Value{Value: acc.Login, Source: "gh auth status"}
 
@@ -105,9 +108,9 @@ func Run(ctx context.Context, o Options) Report {
 				scopeUsable = true
 				add(out.Warn("scope", out.CodeScopeMissing,
 					"gh does not report the scopes of this token (token from "+acc.TokenSource+"), so the codespace scope cannot be checked",
-					"if codespace commands fail, run: gh auth refresh -h "+h+" -s codespace"))
+					"if codespace commands fail: "+scopeFix(tokenSource, h)))
 			case !has:
-				add(out.Fail("scope", out.CodeScopeMissing, "the gh token lacks the codespace scope", "gh auth refresh -h "+h+" -s codespace"))
+				add(out.Fail("scope", out.CodeScopeMissing, "the gh token lacks the codespace scope", scopeFix(tokenSource, h)))
 			default:
 				scopeUsable = true
 				add(out.OK("scope", "the gh token has the codespace scope"))
@@ -209,17 +212,12 @@ func Run(ctx context.Context, o Options) Report {
 		}
 	}
 
-	const gateRole = "the gate is only used by gatehaul gate; gatehaul run -- <cmd> works without it"
 	if top == "" {
 		add(out.Skip("gate", "repo"))
-	} else if gate, dir, ok := detect.FindGate(o.DirFS(top), gateSearchDepth); ok && dir == "" {
-		r.Resolved["gate"] = detect.Value{Value: gate.Command, Source: gate.Source, Fallback: "a gatehaul.toml"}
-		add(out.OK("gate", gate.Command+" (from "+gate.Source+")"))
-	} else if ok {
-		r.Resolved["gate"] = detect.Value{Value: gate.Command, Source: dir + "/" + gate.Source, Fallback: "a gatehaul.toml"}
-		add(out.Warn("gate", out.CodeGateSubdir,
-			fmt.Sprintf("no test command at the repository root; found %s in %s (%s). %s", gate.Source, dir, gate.Command, gateRole),
-			subdirFix(gate, dir)))
+	} else if g, dir, ok := detect.FindGate(o.DirFS(top), gateSearchDepth); ok {
+		v, c := gateCheck(g, dir)
+		r.Resolved["gate"] = v
+		add(c)
 	} else {
 		add(out.Warn("gate", out.CodeNoGate,
 			"no test command recognised at the root or in subdirectories (looked for gatehaul.toml, go.mod, package.json with a test script, Cargo.toml, pyproject.toml); "+gateRole,
@@ -240,12 +238,15 @@ func Run(ctx context.Context, o Options) Report {
 		switch {
 		case errors.As(err, &ghErr):
 			code, fix := ghx.Classify(h, string(ghErr.Result.Stderr))
+			if code == out.CodeScopeMissing {
+				fix = scopeFix(tokenSource, h)
+			}
 			add(out.Fail("hosts", code, err.Error(), fix))
 		case err != nil:
 			add(out.Fail("hosts", out.CodeGHError, "cannot list codespaces: "+err.Error(), "run gh codespace list --repo "+repo+" by hand to see the error"))
 		case len(hosts) == 0:
 			add(out.Warn("hosts", out.CodeNoHosts, "no codespace of "+repo+" has a display name starting with "+ghx.DisplayPrefix,
-				"gh codespace create -R "+repo+" -d "+ghx.DisplayPrefix+"1 --idle-timeout 60m --retention-period 72h (this uses your Codespaces quota)"))
+				self.Prefix+" up --repo "+repo+" (asks first: it uses your Codespaces quota)"))
 		default:
 			r.Hosts = hosts
 			add(out.OK("hosts", describeHosts(hosts)))
@@ -265,6 +266,36 @@ func Run(ctx context.Context, o Options) Report {
 // for a project when the root has none.
 const gateSearchDepth = 3
 
+const gateRole = "the gate is only used by gatehaul gate; gatehaul run -- <cmd> works without it"
+
+// gateCheck reports the gate found in dir ("" for the root). It is OK only for
+// a gate that gatehaul gate runs without a command; the others get the code
+// that gatehaul gate would refuse them with.
+func gateCheck(g detect.Gate, dir string) (detect.Value, out.Check) {
+	runs := gate.DefaultCommand(g.Parser)
+	if runs != "" {
+		g.Command = runs
+	}
+	v := detect.Value{Value: g.Command, Source: path.Join(dir, g.Source), Fallback: "gatehaul gate -- <cmd>"}
+	isToml := g.Source == "gatehaul.toml"
+	switch {
+	case dir != "":
+		found := g.Source + " in " + dir
+		if !isToml {
+			found += " (" + g.Command + ")"
+		}
+		return v, out.Warn("gate", out.CodeGateSubdir, "no test command at the repository root; found "+found+". "+gateRole, subdirFix(g, dir))
+	case isToml:
+		return v, out.Warn("gate", out.CodeGateTomlPlanned, "gatehaul.toml is not read yet, so the gate it describes cannot run; "+gateRole,
+			"name the command: gatehaul gate -- <cmd>")
+	case runs == "":
+		return v, out.Warn("gate", out.CodeNoGateParser,
+			g.Command+" was detected ("+g.Source+"), but gatehaul gate cannot count its tests yet; "+gateRole,
+			"gatehaul run -- "+g.Command+" (its exit code only, without proof that the tests ran)")
+	}
+	return v, out.OK("gate", g.Command+" (from "+g.Source+")")
+}
+
 // subdirFix is a runnable command for the gate found in dir.
 func subdirFix(g detect.Gate, dir string) string {
 	switch g.Source {
@@ -277,7 +308,7 @@ func subdirFix(g detect.Gate, dir string) string {
 	case "pyproject.toml":
 		return "gatehaul run --cd " + dir + " -- pytest"
 	}
-	return "gatehaul run --cd " + dir + " -- <your test command> (a gatehaul.toml is only read at the repository root)"
+	return "gatehaul run --cd " + dir + " -- <your test command> (gatehaul.toml is not read yet)"
 }
 
 // selfCheck says how next: lines name gatehaul, and warns when that is not
@@ -302,6 +333,17 @@ func selfCheck(s detect.Self) out.Check {
 	return out.Warn("path", out.CodeNotOnPath,
 		"cannot locate the running gatehaul binary, so next: lines say gatehaul, which may not run",
 		"call gatehaul the way you called it for this command, or set "+detect.NextEnv+" to that command")
+}
+
+// scopeFix says how to get the codespace scope. gh auth refresh refuses to run
+// while the token comes from an environment variable, which gh reports as the
+// source of the token (GH_TOKEN, GITHUB_TOKEN...).
+func scopeFix(tokenSource, host string) string {
+	if strings.HasSuffix(tokenSource, "_TOKEN") {
+		return "give the token in " + tokenSource + " the codespace scope, or unset " + tokenSource +
+			" and run: gh auth login -h " + host + " -s codespace"
+	}
+	return "gh auth refresh -h " + host + " -s codespace"
 }
 
 func authFailure(err error, host string) out.Check {

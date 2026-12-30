@@ -91,7 +91,7 @@ func TestUpWithoutAnAnswerIsNotASuccess(t *testing.T) {
 	}
 	var v struct{ Code, Fix string }
 	jsonAfterNoise(t, e.stderr, &v)
-	if v.Code != "confirmation_required" || v.Fix != "gatehaul up -n 1 --yes" {
+	if v.Code != "confirmation_required" || v.Fix != "gatehaul up --repo o/r -n 1 --yes" {
 		t.Fatalf("error %+v", v)
 	}
 	if len(e.be.created) != 0 {
@@ -249,6 +249,36 @@ func TestRunKeepsTheTransportsOwnPermanentError(t *testing.T) {
 	decode(t, e.stderr, &v)
 	if v.Code != "not_logged_in" || v.Fix != "gh auth login -h github.com" {
 		t.Fatalf("error %+v: the real cause and its fix must come out, not host_unreachable", v)
+	}
+}
+
+// Retries that ran out keep the cause the transport found, if it found one.
+func TestRunKeepsTheTransportsFixWhenTheRetriesRunOut(t *testing.T) {
+	cause := &out.Error{Code: out.CodeHostUnreachable, Message: "no SSH server started on codespace cs-1", Fix: "add sshd:1", Exit: out.ExitInfra}
+	for _, end := range []error{context.DeadlineExceeded, runner.ErrNotStarted} {
+		e := newEnv(t, running(1))
+		e.api.probeErr = fmt.Errorf("runner probe: %w: %w", end, &host.ExecError{Op: "gh codespace ssh", Err: cause})
+		o := runOpts("true")
+		o.JSON = true
+		if code := e.c.Run(context.Background(), o); code != out.ExitInfra {
+			t.Fatalf("exit %d, want 5", code)
+		}
+		var v struct{ Code, Fix string }
+		decode(t, e.stderr, &v)
+		if v.Code != "host_unreachable" || v.Fix != "add sshd:1" {
+			t.Errorf("%v: error %+v", end, v)
+		}
+	}
+}
+
+// A host that never answered may hold jobs: down --delete must leave it alone.
+func TestDownDeleteSkipsAHostWithoutAnSSHServer(t *testing.T) {
+	e := newEnv(t, running(1))
+	e.api.probeErr = fmt.Errorf("runner probe: %w: %w", context.DeadlineExceeded, &host.ExecError{Op: "gh codespace ssh",
+		Err: &out.Error{Code: out.CodeHostUnreachable, Message: "no SSH server started", Fix: "add sshd:1", Exit: out.ExitInfra}})
+	e.c.Down(context.Background(), DownOptions{Delete: true})
+	if len(e.be.deleted) != 0 || !strings.Contains(e.stderr.String(), "Fix: add sshd:1") {
+		t.Fatalf("deleted %v; stderr %q", e.be.deleted, e.stderr.String())
 	}
 }
 

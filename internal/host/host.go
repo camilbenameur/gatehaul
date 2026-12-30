@@ -105,12 +105,13 @@ func DisplayName(n int) string { return fmt.Sprintf("%s%d", DisplayPrefix, n) }
 // CreateOptions are explicit on purpose: creating a host uses the user's
 // quota, so nothing is left to the backend's defaults.
 type CreateOptions struct {
-	Num         int
-	Repo        string // owner/repo
-	Branch      string // the repository's default branch
-	Machine     string // empty: the smallest machine the backend allows
-	IdleTimeout time.Duration
-	Retention   time.Duration
+	Num              int
+	Repo             string // owner/repo
+	Branch           string // the repository's default branch
+	Machine          string // empty: the smallest machine the backend allows
+	DevcontainerPath string // the devcontainer.json to use; empty: the backend's choice
+	IdleTimeout      time.Duration
+	Retention        time.Duration
 }
 
 // Lifecycle finds and manages hosts. Discover never relies on a hard-coded

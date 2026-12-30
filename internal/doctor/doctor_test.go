@@ -142,6 +142,32 @@ func TestUnknownScopesOnlyWarn(t *testing.T) {
 	expect(t, r, "hosts", out.LevelOK, "")
 }
 
+// "gh auth refresh" refuses to run while the token comes from the environment,
+// so no Fix may ask for it then.
+func TestScopeFixForATokenFromTheEnvironment(t *testing.T) {
+	forbidden := response{prefix: []string{"gh", "codespace", "list"},
+		res: ghx.Exit(1, "error getting codespaces: HTTP 403: Resource not accessible (https://api.github.com/repos/acme/widget/codespaces)")}
+	for _, source := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		for _, c := range []struct {
+			name, scopes, check string
+			level               out.Level
+		}{
+			{"scope missing", "repo", "scope", out.LevelError},
+			{"scope unknown", "", "scope", out.LevelWarning},
+			{"list refused", "", "hosts", out.LevelError},
+		} {
+			t.Run(source+" "+c.name, func(t *testing.T) {
+				status := `{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"octo","tokenSource":"` + source + `","scopes":"` + c.scopes + `"}]}}`
+				r := run(t, scenario(response{prefix: []string{"gh", "auth", "status"}, res: ghx.Stdout(status)}, forbidden), "")
+				ch := expect(t, r, c.check, c.level, out.CodeScopeMissing)
+				if strings.Contains(ch.Fix, "gh auth refresh") || !strings.Contains(ch.Fix, "unset "+source+" and run: gh auth login -h github.com -s codespace") {
+					t.Errorf("fix = %q", ch.Fix)
+				}
+			})
+		}
+	}
+}
+
 func TestGHNotInstalled(t *testing.T) {
 	notFound := &exec.Error{Name: "gh", Err: exec.ErrNotFound}
 	r := run(t, scenario(response{prefix: []string{"gh"}, err: notFound}), "")
@@ -157,9 +183,18 @@ func TestGHNotInstalled(t *testing.T) {
 	expect(t, r, "repo", out.LevelOK, "") // git still works
 }
 
+// "gh auth status --json" appeared in gh 2.81.0: an older release is refused at
+// the version check, before it fails on a flag it does not know.
 func TestGHTooOld(t *testing.T) {
-	r := run(t, scenario(response{prefix: []string{"gh", "--version"}, res: ghx.Stdout("gh version 2.20.2 (2022-11-01)\n")}), "")
-	expect(t, r, "gh", out.LevelError, out.CodeGHTooOld)
+	version := func(v string) response {
+		return response{prefix: []string{"gh", "--version"}, res: ghx.Stdout("gh version " + v + "\n")}
+	}
+	for _, v := range []string{"2.20.2", "2.45.0", "2.80.0"} {
+		r := run(t, scenario(version(v)), "")
+		expect(t, r, "gh", out.LevelError, out.CodeGHTooOld)
+		expect(t, r, "auth", out.LevelSkipped, out.CodeSkipped)
+	}
+	expect(t, run(t, scenario(version("2.81.0")), ""), "gh", out.LevelOK, "")
 }
 
 func TestNotLoggedIn(t *testing.T) {
@@ -341,6 +376,45 @@ func TestGateInASubdirectory(t *testing.T) {
 	}
 }
 
+// doctor is as strict as "gatehaul gate" without a command: ok only for a gate
+// that it runs, else a warning with the code of its refusal.
+func TestGateIsOKOnlyWhenGatehaulGateRunsIt(t *testing.T) {
+	npm := `{"scripts":{"test":"jest"}}`
+	cases := []struct {
+		name, file, content string
+		level               out.Level
+		code                out.Code
+		fix, message, value string // fix and message: substrings
+	}{
+		{"pytest", "pyproject.toml", "", out.LevelOK, "", "", `pytest --junitxml="$GATEHAUL_JUNIT" (from pyproject.toml)`, `pytest --junitxml="$GATEHAUL_JUNIT"`},
+		{"npm", "package.json", npm, out.LevelWarning, out.CodeNoGateParser, "gatehaul run -- npm test (", "npm test was detected (package.json)", "npm test"},
+		{"cargo", "Cargo.toml", "", out.LevelWarning, out.CodeNoGateParser, "gatehaul run -- cargo test (", "cargo test was detected (Cargo.toml)", "cargo test"},
+		{"gatehaul.toml", "gatehaul.toml", "", out.LevelWarning, out.CodeGateTomlPlanned, "gatehaul gate -- <cmd>", "gatehaul.toml is not read yet", "(from gatehaul.toml)"},
+		{"gatehaul.toml in a subdirectory", "api/gatehaul.toml", "", out.LevelWarning, out.CodeGateSubdir, "gatehaul run --cd api -- <your test command> (gatehaul.toml is not read yet)", "found gatehaul.toml in api. ", "(from gatehaul.toml)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Run(context.Background(), Options{
+				Runner: scenario(), Dir: dir, Getenv: func(string) string { return "" }, Self: onPath,
+				DirFS: func(string) fs.FS { return fstest.MapFS{tc.file: {Data: []byte(tc.content)}} },
+			})
+			if !r.OK {
+				t.Errorf("the gate check never blocks: %+v", r.Checks)
+			}
+			c := expect(t, r, "gate", tc.level, tc.code)
+			if err := c.Validate(); err != nil {
+				t.Error(err)
+			}
+			if !strings.Contains(c.Fix, tc.fix) || !strings.Contains(c.Message, tc.message) {
+				t.Errorf("message = %q, fix = %q", c.Message, c.Fix)
+			}
+			if got := r.Resolved["gate"]; got.Value != tc.value || got.Source != tc.file || strings.Contains(got.Fallback, "gatehaul.toml") {
+				t.Errorf("resolved gate = %+v", got)
+			}
+		})
+	}
+}
+
 func TestNoGateAnywhere(t *testing.T) {
 	r := Run(context.Background(), Options{
 		Runner: scenario(), Dir: dir, Getenv: func(string) string { return "" }, Self: onPath,
@@ -366,7 +440,19 @@ func TestNoHostsWarns(t *testing.T) {
 		t.Fatal("no hosts yet is a warning, not an error")
 	}
 	c := expect(t, r, "hosts", out.LevelWarning, out.CodeNoHosts)
-	if !strings.Contains(c.Fix, "gh codespace create -R acme/widget -d gatehaul-1") {
+	if c.Fix != "gatehaul up --repo acme/widget (asks first: it uses your Codespaces quota)" {
+		t.Errorf("fix = %q", c.Fix)
+	}
+}
+
+func TestNoHostsFixNamesGatehaulAsNextLinesDo(t *testing.T) {
+	r := Run(context.Background(), Options{
+		Runner: scenario(response{prefix: []string{"gh", "codespace", "list"}, res: ghx.Stdout("[]")}),
+		Dir:    dir, Repo: "other/project", DirFS: goProject, Self: onPath,
+		Getenv: func(k string) string { return map[string]string{detect.NextEnv: "bash tools/gh.sh"}[k] },
+	})
+	c := expect(t, r, "hosts", out.LevelWarning, out.CodeNoHosts)
+	if !strings.HasPrefix(c.Fix, "bash tools/gh.sh up --repo other/project ") {
 		t.Errorf("fix = %q", c.Fix)
 	}
 }
@@ -384,7 +470,7 @@ func TestRender(t *testing.T) {
 	var b bytes.Buffer
 	Render(&b, r)
 	text := b.String()
-	if !strings.Contains(text, "Fix: gh codespace create") || !strings.Contains(text, "ready: no blocking problem") {
+	if !strings.Contains(text, "Fix: gatehaul up --repo acme/widget") || !strings.Contains(text, "ready: no blocking problem") {
 		t.Fatalf("unexpected rendering:\n%s", text)
 	}
 }

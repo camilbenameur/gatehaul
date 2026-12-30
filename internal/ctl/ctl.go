@@ -224,6 +224,9 @@ func runnerError(err error, h host.Host) *out.Error {
 		// The transport knows what is wrong (gh missing, expired login...).
 		return oe
 	case errors.Is(err, runner.ErrNotStarted), errors.Is(err, runner.ErrOutcomeUnknown), errors.Is(err, context.DeadlineExceeded):
+		if errors.As(err, &oe) {
+			return oe // the transport knows why the retries did not help
+		}
 		return &out.Error{Code: out.CodeHostUnreachable, Message: fmt.Sprintf("cannot reach %s: %v", h.DisplayName, err),
 			Fix: "gatehaul doctor, then retry (a stopped codespace can take up to 3 minutes to wake)", Exit: out.ExitInfra}
 	case errors.As(err, &re):
