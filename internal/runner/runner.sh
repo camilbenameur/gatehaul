@@ -1282,6 +1282,7 @@ TREE_DIRTY=false
 PATCH_FIELD=
 BASE_TREE=
 BASE_SUM=
+WT_GITDIR=
 
 # Runs in the job's own shell; "$2" is where the session id is recorded.
 # shellcheck disable=SC2016 # expanded by the child shell, on purpose
@@ -1491,12 +1492,37 @@ tree_changed() {
   ! patch_git diff-files --quiet --ignore-submodules=untracked >/dev/null 2>&1
 }
 
-# drop_unnormalised: some files already differed from $JSHA in the tree BASE_TREE,
-# before the command (see record_tree). Those it left alone go back to what $JSHA
-# holds in the private index: they are not part of its patch.
+# raw_sums: "hash  name" of the bytes of each file of patch.before that is there,
+# NUL ended and sorted.
+raw_sums() {
+  (cd -- "$WT" && xargs -0 -r sha256sum -z -- <"$JD/patch.before" 2>/dev/null) | sort -z || true
+}
+
+# record_unnormalised: the files that already differ from $JSHA before the command
+# (see record_tree), and their bytes. What git compares is their normalised
+# content, which does not show a command that only converts their line endings.
+record_unnormalised() {
+  PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
+  WT_GITDIR=$(gitw -C "$WT" rev-parse --absolute-git-dir) || return 1
+  patch_git diff-tree -r -z --name-only --no-renames "$JSHA" "$BASE_TREE" | sort -z >"$JD/patch.before" || return 1
+  raw_sums >"$JD/patch.raw"
+}
+
+# drop_unnormalised: a file that already differed from $JSHA goes back to what
+# $JSHA holds in the private index when the command left it alone, so that it is
+# not part of its patch. Left alone: same content for git, same bytes, and not
+# staged or committed ("git add --renormalize" converts no byte). The index of
+# the worktree is only read to keep files in the patch; if git cannot read it,
+# they are all kept.
 drop_unnormalised() {
-  patch_git diff-tree -r -z --name-only --no-renames "$JSHA" "$BASE_TREE" | sort -z >"$JD/patch.before" || return $?
-  patch_git diff --cached -z --name-only --no-renames --ignore-submodules=none "$BASE_TREE" -- | sort -z >"$JD/patch.changed" || return $?
+  patch_git diff --cached -z --name-only --no-renames --ignore-submodules=none "$BASE_TREE" -- >"$JD/patch.changed" || return $?
+  raw_sums >"$JD/patch.raw.after"
+  # A line of sha256sum is 64 digits, two spaces and the name.
+  comm -z -23 "$JD/patch.raw" "$JD/patch.raw.after" | cut -z -c67- >>"$JD/patch.changed" || return $?
+  GITW_WRAP=(timeout --kill-after=5s "$PATCH_TIMEOUT_S")
+  gitw --git-dir="$WT_GITDIR" diff-index --cached -z --name-only --no-renames "$JSHA" -- >>"$JD/patch.changed" || return 0
+  GITW_WRAP=()
+  sort -z -u -o "$JD/patch.changed" "$JD/patch.changed" || return $?
   comm -z -23 "$JD/patch.before" "$JD/patch.changed" >"$JD/patch.same" || return $?
   if [ -s "$JD/patch.same" ]; then
     patch_git --literal-pathspecs reset -q --pathspec-from-file="$JD/patch.same" --pathspec-file-nul "$JSHA" || return $?
@@ -1615,6 +1641,9 @@ job_main() {
 
   if ! record_tree 2>"$JD/patch.err"; then
     finish_early infra_failed infra worktree "cannot record the state of the worktree: $(patch_err_tail)"
+  fi
+  if [ "$JKIND" = gen ] && ! record_unnormalised 2>"$JD/patch.err"; then
+    finish_early infra_failed infra worktree "cannot list the files that are not normalised: $(patch_err_tail)"
   fi
 
   # 5. started, then the command.

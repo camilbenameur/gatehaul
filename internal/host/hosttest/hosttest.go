@@ -1862,11 +1862,20 @@ func scenarioGenPruned(t *testing.T, b host.Backend) {
 
 // scenarioGenNotNormalised: a file stored with CRLF under "eol=crlf" differs
 // from its commit as soon as it is checked out. The patch holds it only when the
-// command changed it, and applies to the commit.
+// command changed it, converted its line endings or staged it, and applies to
+// the commit.
 func scenarioGenNotNormalised(t *testing.T, b host.Backend) {
 	r := newRig(t, b)
-	sha := r.commitRaw("*.bat text eol=crlf\n", map[string]string{"w.bat": "echo w\r\n", "v.bat": "echo v\r\n", "[w].bat": "echo w\r\n"})
-	req := r.genReq(`printf 'new\n' > c.txt; printf 'more\r\n' >> v.bat`, sha)
+	files := map[string]string{}
+	for _, name := range []string{"w.bat", "v.bat", "[w].bat", "conv ert.bat", "staged.bat", "committed.bat"} {
+		files[name] = "echo " + name + "\r\n"
+	}
+	sha := r.commitRaw("*.bat text eol=crlf\n", files)
+	// touch: the same bytes written again are no change.
+	req := r.genReq(`printf 'new\n' > c.txt; printf 'more\r\n' >> v.bat; touch w.bat
+sed -i 's/\r$//' 'conv ert.bat'
+git add --renormalize committed.bat && git -c user.name=t -c user.email=t@example.invalid commit -qm renormalised
+git add --renormalize staged.bat`, sha)
 	r.submit(req)
 	st := r.waitDone(req.ID)
 	wantState(t, st, "succeeded")
@@ -1877,8 +1886,9 @@ func scenarioGenNotNormalised(t *testing.T, b host.Backend) {
 	}
 	git(t, r.repo, "read-tree", sha)
 	git(t, r.repo, "apply", "--cached", file)
-	if got := git(t, r.repo, "diff", "--cached", "--name-only", sha); got != "c.txt\nv.bat" {
-		t.Errorf("the patch changes %q, want c.txt and v.bat only", got)
+	const want = "c.txt\ncommitted.bat\nconv ert.bat\nstaged.bat\nv.bat"
+	if got := git(t, r.repo, "diff", "--cached", "--name-only", sha); got != want {
+		t.Errorf("the patch changes %q, want %q", got, want)
 	}
 }
 
