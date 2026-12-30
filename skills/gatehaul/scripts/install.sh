@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # Installs the gatehaul CLI from a GitHub release. The file is checked against
 # the release's SHA256SUMS, and its build provenance is verified with
-# "gh attestation verify" when this gh can (releases made before attestations
-# existed have none: the checksum is then the only check, and the script says
-# so). Needs gh (logged in) and sha256sum or shasum.
+# "gh attestation verify": it must come from the release workflow of this
+# repository, at the tag that is installed, or nothing is installed. The
+# checksum is the only check, and the script says so, when this gh has no
+# "attestation" command and for the releases made before attestations existed
+# (v0.1.0-alpha.1 to v0.1.0-alpha.4), which must be asked for by name.
+# Needs gh (logged in) and sha256sum or shasum.
 #
 #   install.sh             the newest release, pre-releases included
 #   install.sh v0.1.0      a given release
 #
 # GATEHAUL_BIN_DIR sets where it goes (default: ~/.local/bin).
-# GATEHAUL_REQUIRE_ATTESTATION=1 refuses a file whose provenance cannot be
-# verified, instead of falling back to the checksum alone.
+# GATEHAUL_REQUIRE_ATTESTATION=1 never falls back to the checksum alone;
+# GATEHAUL_REQUIRE_ATTESTATION=0 always does when the verification fails: that
+# is a person's decision, not an agent's.
 set -euo pipefail
 
 REPO=camilbenameur/gatehaul
@@ -51,7 +55,8 @@ fi
 
 asset="gatehaul_${tag}_${os}_${arch}${ext}"
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+stage=''
+trap 'rm -rf -- "$tmp" ${stage:+"$stage"}' EXIT
 
 gh release download "$tag" -R "$REPO" -D "$tmp" -p "$asset" -p SHA256SUMS || fail "cannot download $asset from release $tag" "gh release view $tag -R $REPO"
 
@@ -64,26 +69,37 @@ else
 fi
 [ "$got" = "$want" ] || fail "checksum mismatch for $asset (got $got, want $want)" "do not use this file; report it at https://github.com/$REPO/issues"
 
-# Provenance: was this file built from this repository by its release workflow?
+# Provenance: was this file built from this repository, by its release workflow,
+# for this tag? Only a release named on the command line may be one of the four
+# without an attestation: "the newest" must not lead back to them.
+require=${GATEHAUL_REQUIRE_ATTESTATION:-}
+case "${require:-unset}:${1:-}" in
+  unset:v0.1.0-alpha.[1-4]) require=0 ;;
+esac
 provenance="not verified (checksum only)"
 if gh attestation verify --help >/dev/null 2>&1; then
-  if gh attestation verify "$tmp/$asset" --repo "$REPO" >"$tmp/attestation.log" 2>&1; then
+  if gh attestation verify "$tmp/$asset" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" --source-ref "refs/tags/$tag" >"$tmp/attestation.log" 2>&1; then
     provenance="verified (gh attestation verify)"
-  elif [ "${GATEHAUL_REQUIRE_ATTESTATION:-}" = 1 ]; then
-    cat "$tmp/attestation.log" >&2
-    fail "the provenance of $asset could not be verified" "use a release that has attestations, or unset GATEHAUL_REQUIRE_ATTESTATION to rely on the checksum"
+  elif [ "$require" = 0 ]; then
+    printf 'note: the provenance of %s is not verified; relying on the checksum\n' "$asset" >&2
   else
-    printf 'note: no verifiable provenance attestation for %s (releases before v0.1.0-alpha.5 have none); relying on the checksum\n' "$tag" >&2
+    cat "$tmp/attestation.log" >&2
+    fail "the provenance of $asset could not be verified: nothing was installed" "update gh (https://cli.github.com) and run this again, for v0.1.0-alpha.5 or later; if it still fails, do not use the file and report it: https://github.com/$REPO/blob/main/SECURITY.md"
   fi
-elif [ "${GATEHAUL_REQUIRE_ATTESTATION:-}" = 1 ]; then
+elif [ "$require" = 1 ]; then
   fail "this gh has no 'attestation' command" "update gh: https://cli.github.com"
+else
+  printf "note: this gh has no 'attestation' command; relying on the checksum\n" >&2
 fi
 
 mkdir -p "$BIN_DIR"
 dest="$BIN_DIR/gatehaul$ext"
-cp "$tmp/$asset" "$dest.tmp"
-chmod +x "$dest.tmp"
-mv -f "$dest.tmp" "$dest"
+# A private directory beside the destination: the final mv is one rename, and
+# two installers that run at the same time never share a file.
+stage=$(mktemp -d "$BIN_DIR/.gatehaul.XXXXXX") || fail "cannot write to $BIN_DIR" "set GATEHAUL_BIN_DIR to a directory you can write to, and run this again"
+cp "$tmp/$asset" "$stage/gatehaul$ext"
+chmod +x "$stage/gatehaul$ext"
+mv -f "$stage/gatehaul$ext" "$dest"
 
 printf 'installed %s (%s, sha256 %s, provenance %s) to %s\n' "$tag" "$os/$arch" "$got" "$provenance" "$dest"
 case ":$PATH:" in

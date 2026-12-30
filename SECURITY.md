@@ -46,9 +46,13 @@ read the tokens the codespace keeps in its files (see the threat model).
 ## Verifying a release
 
 ```bash
-gh attestation verify gatehaul_<tag>_<os>_<arch> --repo camilbenameur/gatehaul
+gh attestation verify gatehaul_<tag>_<os>_<arch> --repo camilbenameur/gatehaul \
+  --signer-workflow camilbenameur/gatehaul/.github/workflows/release.yml \
+  --source-ref refs/tags/<tag>
 ```
 
 The installer ([`skills/gatehaul/scripts/install.sh`](skills/gatehaul/scripts/install.sh))
-does this when `gh` supports it, and always checks `SHA256SUMS`. The checksum
-file is also signed with cosign (keyless): `SHA256SUMS.sigstore.json`.
+does this when `gh` supports it, refuses a file that does not verify, and
+always checks `SHA256SUMS`. The releases before v0.1.0-alpha.5 have no
+attestation: the installer takes one only when it is asked for by name. The
+checksum file is also signed with cosign (keyless): `SHA256SUMS.sigstore.json`.

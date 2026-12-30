@@ -26,7 +26,7 @@ In Claude Code:
 
 (On Claude Code 2.1.275 or later, one step: `/plugin install gatehaul --marketplace camilbenameur/gatehaul`.)
 
-Then ask Claude to "run the tests in a codespace". The first time, the skill installs the CLI from the latest release, after checking it against the release's `SHA256SUMS`, and runs `gatehaul doctor`. You need `gh` 2.81 or later, logged in with the `codespace` scope:
+Then ask Claude to "run the tests in a codespace". The first time, or when the installed CLI is older than the skill needs, the skill installs the CLI from the latest release, after checking it against the release's `SHA256SUMS` and, when your `gh` can verify it, its build provenance, and runs `gatehaul doctor`. You need `gh` 2.81 or later, logged in with the `codespace` scope:
 
 ```bash
 gh auth refresh -h github.com -s codespace
@@ -67,7 +67,7 @@ flowchart LR
 ```
 
 - **Commits in.** `run` sends the commit of `HEAD` as an incremental `git bundle`, never your uncommitted files: `run` warns about modified tracked files (not tested until committed) and, more softly, about untracked files (not in git, so not sent). The job checks out that exact sha and verifies it before running.
-- **Jobs outlive the agent.** The job is detached on the codespace. `run` waits at most `--block` (5 minutes), then hands back a job id; `wait` and `log` pick it up later, even after the laptop slept. A lost answer is never resubmitted blindly: the submit is idempotent and `wait <id>` finds the one job.
+- **Jobs outlive the agent.** The job is detached on the codespace. `run` waits at most `--block` (5 minutes), then hands back a job id; `wait` and `log` pick it up later, even after the laptop slept. The limit is the codespace's idle timeout, 30 minutes on one that `up` created: with no connection for that long, GitHub stops the codespace and a job still running ends `lost`. An open `gatehaul wait` counts as a connection, so keep one going for a longer job. A lost answer is never resubmitted blindly: the submit is idempotent and `wait <id>` finds the one job.
 - **Patches out.** `gen` runs a command that changes files (`gofmt -w .`, a code generator) and brings the change back as a patch. The patch is hostile input, so it is checked on a tree diff before anything is written, and applied once.
 - **No setup on the codespace.** Every call carries the runner script; a codespace with an SSH server (GitHub's default image has one), `bash`, `git`, coreutils and util-linux is enough. One SSH round trip per call, about 5 s.
 - **Fit for agents.** Every command has `--json`; every error has a stable code and a `Fix:` line with the command that fixes it; exit codes mean one thing each.
@@ -97,7 +97,7 @@ If the laptop disconnects at any step, `gatehaul wait <id>` resumes from where i
 
 ## Use the CLI directly
 
-The skill installs it for you. To install it by hand, run [`skills/gatehaul/scripts/install.sh`](skills/gatehaul/scripts/install.sh) (it needs `gh`, and verifies `SHA256SUMS`), download a binary from the [releases](https://github.com/camilbenameur/gatehaul/releases), or build from source with Go 1.26 or later: `go install github.com/camilbenameur/gatehaul/cmd/gatehaul@latest`.
+The skill installs it for you. To install it by hand, run [`skills/gatehaul/scripts/install.sh`](skills/gatehaul/scripts/install.sh) (it needs `gh`, verifies `SHA256SUMS` and, when your `gh` can, the build provenance, and refuses a file that does not match), download a binary from the [releases](https://github.com/camilbenameur/gatehaul/releases), or build from source with Go 1.26 or later: `go install github.com/camilbenameur/gatehaul/cmd/gatehaul@latest`.
 
 ```bash
 cd your-repo
@@ -131,9 +131,9 @@ gatehaul down                    # stops the codespaces that run nothing
 | ✅ | `cancel` stops a queued or running job and everything it started; safe to repeat. `wait --any` returns when the first of several jobs ends | done |
 | 🔜 | Several codespaces behind one queue, with priorities | next |
 | 🔜 | A Claude Code `Stop` hook that refuses to end a turn without a green gate on `HEAD` | next |
-| ✅ | Claude Code plugin and skill, with a checksum-verified installer | done |
+| ✅ | Claude Code plugin and skill, with an installer that verifies the checksum and, when your `gh` can, the build provenance | done |
 | ✅ | Pre-release binaries for Linux, macOS and Windows, with `SHA256SUMS` | done |
-| 🔜 | Signed releases: `SHA256SUMS` signed with cosign (keyless), SBOMs and build provenance attestations, from the first release made by the new workflow | next |
+| ✅ | Signed releases, since v0.1.0-alpha.5: `SHA256SUMS` signed with cosign (keyless), SBOMs and build provenance attestations | done |
 
 Exit codes: `0` ok, `1` the command failed, `2` usage, `3` still running, `4` false green, `5` environment, `6` patch refused.
 
