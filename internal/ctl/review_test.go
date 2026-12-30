@@ -297,6 +297,34 @@ func TestUpDoesNotRecreateAHostThatIsStillListed(t *testing.T) {
 	}
 }
 
+func TestRunWithNoUsableHostSaysWhatIsWrongWithIt(t *testing.T) {
+	for _, c := range []struct {
+		state    host.State
+		raw, fix string
+	}{
+		{host.Failed, "Failed", "gh codespace delete -c cs-1"},
+		{host.Unknown, "Weird", "gh codespace delete -c cs-1"},
+		{host.NotFound, "Deleted", "wait a minute"},
+	} {
+		t.Run(c.raw, func(t *testing.T) {
+			h := running(1)
+			h.State, h.RawState = c.state, c.raw
+			e := newEnv(t, h)
+			o := runOpts("true")
+			o.JSON = true
+			code := e.c.Run(context.Background(), o)
+			var v struct{ Code, Message, Fix string }
+			decode(t, e.stderr, &v)
+			if code != out.ExitInfra || v.Code != "host_state" || !strings.Contains(v.Message, "gatehaul-1") || !strings.Contains(v.Message, c.raw) || !strings.Contains(v.Fix, c.fix) {
+				t.Fatalf("exit %d, error %+v", code, v)
+			}
+			if s := e.stderr.String(); strings.Contains(s, "gatehaul-0") || strings.Contains(s, "-n 0") {
+				t.Fatalf("stderr names host 0: %s", s)
+			}
+		})
+	}
+}
+
 func TestUpReportsAFailedHostInsteadOfCountingIt(t *testing.T) {
 	failed := running(1)
 	failed.State, failed.RawState = host.Failed, "Failed"

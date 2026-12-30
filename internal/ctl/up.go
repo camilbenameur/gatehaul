@@ -26,11 +26,15 @@ type UpOptions struct {
 	JSON             bool
 }
 
-// confirmed is the command that runs the same up without asking. It names the
-// repository, which the caller may have chosen with --repo or -C from a
-// directory that belongs to another one.
+// confirmed is the command that runs the same up without asking. It always
+// names the repository, which the caller may have chosen with --repo or -C from
+// a directory that belongs to another one.
 func (c *Controller) confirmed(o UpOptions) string {
-	s := c.command("up", "--repo", shellQuote(c.Repo), "-n", strconv.Itoa(o.N), "--yes")
+	args := []string{"-n", strconv.Itoa(o.N), "--yes"}
+	if c.Self.Repo == "" { // otherwise command repeats it
+		args = append([]string{"--repo", shellQuote(c.Repo)}, args...)
+	}
+	s := c.command("up", args...)
 	if o.Machine != "" {
 		s += " --machine " + shellQuote(o.Machine)
 	}
@@ -203,10 +207,6 @@ func planUp(hosts []host.Host, o UpOptions) ([]int, *out.Error) {
 			missing = append(missing, i)
 		case unusable(h) != nil:
 			return nil, unusable(h)
-		case h.State == host.NotFound:
-			return nil, &out.Error{Code: out.CodeHostState,
-				Message: fmt.Sprintf("%s is still listed as %q: it is being deleted", h.DisplayName, h.RawState),
-				Fix:     "wait a minute until gh codespace list no longer shows it, then run gatehaul up again", Exit: out.ExitInfra}
 		}
 	}
 	if total := len(have) + len(missing); len(missing) > 0 && total > o.Max {

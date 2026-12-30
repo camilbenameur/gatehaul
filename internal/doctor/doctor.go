@@ -19,6 +19,8 @@ import (
 	"github.com/camilbenameur/gatehaul/internal/detect"
 	"github.com/camilbenameur/gatehaul/internal/gate"
 	"github.com/camilbenameur/gatehaul/internal/ghx"
+	"github.com/camilbenameur/gatehaul/internal/host"
+	"github.com/camilbenameur/gatehaul/internal/host/codespaces"
 	"github.com/camilbenameur/gatehaul/internal/out"
 )
 
@@ -233,7 +235,9 @@ func Run(ctx context.Context, o Options) Report {
 	case !repoOK:
 		add(out.Skip("hosts", "repo"))
 	default:
-		hosts, err := ghx.ListHosts(ctx, o.Runner, repo)
+		list, err := ghx.ListHosts(ctx, o.Runner, repo)
+		r.Hosts = list
+		hosts, twice := codespaces.Hosts(list)
 		var ghErr *ghx.GHError
 		switch {
 		case errors.As(err, &ghErr):
@@ -244,12 +248,13 @@ func Run(ctx context.Context, o Options) Report {
 			add(out.Fail("hosts", code, err.Error(), fix))
 		case err != nil:
 			add(out.Fail("hosts", out.CodeGHError, "cannot list codespaces: "+err.Error(), "run gh codespace list --repo "+repo+" by hand to see the error"))
+		case twice != nil:
+			add(out.Fail("hosts", twice.Code, twice.Message, twice.Fix))
 		case len(hosts) == 0:
-			add(out.Warn("hosts", out.CodeNoHosts, "no codespace of "+repo+" has a display name starting with "+ghx.DisplayPrefix,
+			add(out.Warn("hosts", out.CodeNoHosts, "no codespace of "+repo+" is labelled "+ghx.DisplayPrefix+"<n>",
 				self.Prefix+" up --repo "+repo+" (asks first: it uses your Codespaces quota)"))
 		default:
-			r.Hosts = hosts
-			add(out.OK("hosts", describeHosts(hosts)))
+			add(hostsCheck(hosts, describeHosts(list)))
 		}
 	}
 
@@ -364,6 +369,25 @@ func notRepo(dir string, err error) out.Check {
 		return out.Fail("repo", out.CodeNotGitRepo, dir+" is not inside a git repository", "cd into your project, or pass --repo owner/repo")
 	}
 	return out.Fail("repo", out.CodeNotGitRepo, "cannot run git in "+dir+": "+err.Error(), "run git rev-parse --show-toplevel by hand to see the error")
+}
+
+// hostsCheck is OK when gatehaul run finds a host to use among hosts, which are
+// not empty. The states it refuses are those that run refuses.
+func hostsCheck(hosts []host.Host, list string) out.Check {
+	for _, h := range hosts {
+		switch h.State {
+		case host.Running, host.Stopped, host.Busy:
+			return out.OK("hosts", list)
+		}
+	}
+	fix := "gh codespace delete -c " + hosts[0].Name + ", then gatehaul up"
+	switch hosts[0].State {
+	case host.NotFound:
+		fix = "it is being deleted: wait a minute until gh codespace list no longer shows it, then gatehaul up"
+	case host.Unknown:
+		fix = "wait for it to settle (gh codespace list), or delete it: " + fix
+	}
+	return out.Fail("hosts", out.CodeHostState, "none of these can be used: "+list, fix)
 }
 
 func describeHosts(hosts []ghx.Codespace) string {

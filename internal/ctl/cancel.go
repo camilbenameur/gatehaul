@@ -56,6 +56,7 @@ func (c *Controller) Cancel(ctx context.Context, o CancelOptions) int {
 	if e := c.checkRepo(d); e != nil {
 		return c.fail(o.JSON, e)
 	}
+	d = c.keepBranch(ctx, d)
 	r := c.cachedResult(d)
 	note := ""
 	if r.done {

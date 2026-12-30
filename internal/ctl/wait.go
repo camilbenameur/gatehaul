@@ -142,7 +142,7 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 	res := make([]*jobResult, len(ds))
 	byID := map[string]*jobResult{}
 	for i, d := range ds {
-		r := &jobResult{d: d}
+		r := &jobResult{d: c.keepBranch(ctx, d)}
 		if st, ok, err := c.Cache.LoadStatus(d.ID); err == nil && ok {
 			if s, perr := job.Parse(st.State); perr == nil {
 				r.status, r.state, r.done = st, s, s.Terminal()
@@ -380,15 +380,24 @@ func exitFor(rs []*jobResult, any bool) int {
 		if !r.done {
 			continue
 		}
-		switch ec := r.exit(); {
-		case ec == out.ExitInfra:
+		switch r.exit() {
+		case out.ExitOK:
+		case out.ExitRed:
+			if code == out.ExitOK {
+				code = out.ExitRed
+			}
+		case out.ExitFalseGreen:
+			if code != out.ExitInfra && code != out.ExitPatchRefused {
+				code = out.ExitFalseGreen
+			}
+		case out.ExitPatchRefused:
+			if code != out.ExitInfra {
+				code = out.ExitPatchRefused
+			}
+		default:
+			// Infrastructure, and any code without a rank here: a job that did
+			// not end well never counts as a success.
 			code = out.ExitInfra
-		case ec == out.ExitPatchRefused && code != out.ExitInfra:
-			code = out.ExitPatchRefused
-		case ec == out.ExitFalseGreen && code != out.ExitInfra && code != out.ExitPatchRefused:
-			code = out.ExitFalseGreen
-		case ec == out.ExitRed && code == out.ExitOK:
-			code = out.ExitRed
 		}
 	}
 	return code
@@ -407,7 +416,7 @@ func (r *jobResult) exit() int {
 }
 
 // next is the command left to run for r, with self naming gatehaul, or "".
-func (r *jobResult) next(self string) string {
+func (r *jobResult) next(self Self) string {
 	switch {
 	case !r.done:
 		return commandLine(self, "wait", r.d.ID)
@@ -431,7 +440,7 @@ func (r *jobResult) tail() string {
 	return string(b)
 }
 
-func (r *jobResult) jobReport(self string) JobReport {
+func (r *jobResult) jobReport(self Self) JobReport {
 	jr := JobReport{
 		ID: r.d.ID, State: string(r.state), Exit: r.exit(), Code: string(r.code),
 		FailureKind: r.status.FailureKind, Stage: r.status.Stage, Reason: r.reason(),
@@ -483,7 +492,7 @@ func (c *Controller) report(rs []*jobResult, any, asJSON bool) int {
 	return code
 }
 
-func writeJobText(w io.Writer, r *jobResult, self string) {
+func writeJobText(w io.Writer, r *jobResult, self Self) {
 	fmt.Fprintf(w, "job=%s state=%s exit=%d\n", r.d.ID, r.state, r.exit())
 	writePatchText(w, r)
 	writeVerdictText(w, r)

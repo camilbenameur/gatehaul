@@ -111,7 +111,9 @@ gatehaul status                  # what runs and what waits on each host (never 
 gatehaul cancel                  # stops the pending job of HEAD (or: cancel <id>); safe to repeat
 gatehaul gen -- gofmt -w .       # runs, then applies the patch of the files it changed
 gatehaul gate                    # runs the detected Go or pytest gate; exit 4 if the tests cannot be proven to have run
-gatehaul gate -- go test -json ./pkg/...   # or your own command, counted from its go test -json or JUnit output
+                                 # or, instead, your own command, which prints go test -json events or writes a JUnit report:
+                                 #   gatehaul gate -- go test -json ./pkg/...
+                                 # the first gate of a directory is remembered: another one is refused until you pass --accept-drop
 gatehaul down                    # stops the codespaces that run nothing
 ```
 

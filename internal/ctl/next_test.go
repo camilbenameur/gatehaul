@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/camilbenameur/gatehaul/internal/job"
 	"github.com/camilbenameur/gatehaul/internal/out"
 	"github.com/camilbenameur/gatehaul/internal/runner"
 )
@@ -19,7 +20,7 @@ import (
 func TestNextLinesUseTheFullPathWhenNotOnPath(t *testing.T) {
 	const self = "/home/me/.local/bin/gatehaul"
 	e := newEnv(t, running(1))
-	e.c.Self = self
+	e.c.Self.Prefix = self
 	e.api.waitFn = e.advanceWait("running")
 	o := runOpts("sleep 1000")
 	o.Block = 2 * time.Minute
@@ -46,7 +47,7 @@ func TestNextLinesUseTheFullPathWhenNotOnPath(t *testing.T) {
 func TestNextLinesUseTheWrapperOverride(t *testing.T) {
 	const self = "bash scripts/gatehaul.sh"
 	e := newEnv(t, running(1))
-	e.c.Self = self
+	e.c.Self.Prefix = self
 	e.api.submitErrs = []error{fmt.Errorf("submit: %w", runner.ErrOutcomeUnknown)}
 	o := runOpts("true")
 	o.JSON = true
@@ -89,7 +90,24 @@ func TestRerunUsesThePrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := rerun("C:/tools/gatehaul.exe", d); got != "C:/tools/gatehaul.exe run -- 'make test'" {
+	if got := rerun(Self{Prefix: "C:/tools/gatehaul.exe"}, d); got != "C:/tools/gatehaul.exe run -- 'make test'" {
 		t.Errorf("rerun = %q", got)
+	}
+}
+
+func TestPrintedCommandsRepeatTheDirectoryAndTheRepository(t *testing.T) {
+	self := Self{Prefix: "gatehaul", Dir: "my repo", Repo: "o/r"}
+	if got, want := commandLine(self, "log", "1-X", "--since", "7"), "gatehaul log -C 'my repo' --repo o/r 1-X --since 7"; got != want {
+		t.Errorf("commandLine = %q, want %q", got, want)
+	}
+	d := job.Dispatch{ID: "1-X", Kind: runner.KindRun, Cmd: "make", Asked: "feature", Dir: "api", Top: "/work/one"}
+	if got, want := rerun(self, d), "gatehaul run -C 'my repo' --repo o/r feature --cd api -- make"; got != want {
+		t.Errorf("rerun = %q, want %q", got, want)
+	}
+	// Another work tree is what the error asks for: the -C of the call would
+	// lead back to the wrong one.
+	e := checkTree(self, d, t.TempDir())
+	if e == nil || !strings.HasSuffix(e.Fix, "from that work tree: gatehaul apply --repo o/r 1-X") {
+		t.Errorf("checkTree = %+v", e)
 	}
 }

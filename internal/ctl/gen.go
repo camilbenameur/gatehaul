@@ -250,7 +250,7 @@ func (c *Controller) patchLocked(ctx context.Context, r *jobResult, expected str
 
 	top, err := (detect.Git{Runner: c.Runner, Dir: c.Dir}).TopLevel(ctx)
 	if err != nil {
-		e := asError(err, out.CodeNotGitRepo, "run gatehaul from inside the repository, then: "+c.command("apply", id))
+		e := asError(err, out.CodeNotGitRepo, "run gatehaul from inside the repository, then: "+commandLine(c.Self.elsewhere(), "apply", id))
 		e.ID = id
 		return &patchOutcome{sha: expected, err: e}
 	}
@@ -333,7 +333,7 @@ func (c *Controller) writePatch(ctx context.Context, r *jobResult, p *patchOutco
 
 // refusedFix says what to do about a refused patch. It offers
 // --allow-sensitive only when that lifts every problem.
-func refusedFix(self string, d job.Dispatch, problems []patch.Problem) string {
+func refusedFix(self Self, d job.Dispatch, problems []patch.Problem) string {
 	for _, p := range problems {
 		if p.Reason != patch.ReasonSensitive {
 			return "the patch was not applied; change the command, or what it runs, so that it does not make the refused changes, " +
@@ -346,7 +346,7 @@ func refusedFix(self string, d job.Dispatch, problems []patch.Problem) string {
 
 // conflictFix says what to do about a patch that does not fit. It blames a file
 // in the way only when git says so.
-func conflictFix(self string, d job.Dispatch, ae *patch.ApplyError) string {
+func conflictFix(self Self, d job.Dispatch, ae *patch.ApplyError) string {
 	if strings.Contains(ae.Detail, "already exists in working directory") {
 		return "a file that the patch adds already exists: move or delete it, then " + commandLine(self, "apply", d.ID)
 	}
@@ -372,13 +372,13 @@ func sameDir(a, b string) bool {
 
 // checkTree refuses a patch that would be written to another work tree than
 // the one the job was dispatched from.
-func checkTree(self string, d job.Dispatch, top string) *out.Error {
+func checkTree(self Self, d job.Dispatch, top string) *out.Error {
 	if d.Top == "" || sameDir(d.Top, top) {
 		return nil
 	}
 	return refusal(out.CodeWrongRepo, d.ID,
 		fmt.Sprintf("job %s was dispatched from the work tree %s, not from %s, so its patch was not applied", d.ID, d.Top, top),
-		"run the command from that work tree: "+commandLine(self, "apply", d.ID))
+		"run the command from that work tree: "+commandLine(self.elsewhere(), "apply", d.ID))
 }
 
 // checkBase refuses a patch whose base is not the work tree's: HEAD must be the
@@ -394,9 +394,11 @@ func (c *Controller) checkBase(ctx context.Context, d job.Dispatch, top string, 
 		return e
 	}
 	stale := func(head, why string) *out.Error {
+		here := d
+		here.Asked = "" // what is checked out, not the ref the job ran on
 		return refusal(out.CodeStaleBase, d.ID,
 			fmt.Sprintf("job %s ran on commit %s, but the work tree %s is at %s (%s), so its patch was not applied", d.ID, short(d.SHA), top, head, why),
-			"check out the dispatched commit with git checkout "+d.SHA+" and run: "+c.command("apply", d.ID)+"; or run again on this commit: "+rerun(c.Self, d))
+			"check out the dispatched commit with git checkout "+d.SHA+" and run: "+c.command("apply", d.ID)+"; or run again on this commit: "+rerun(c.Self, here))
 	}
 	head, err := (detect.Git{Runner: c.Runner, Dir: top}).Head(ctx)
 	if errors.Is(err, detect.ErrNoCommit) {

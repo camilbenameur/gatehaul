@@ -58,8 +58,7 @@ const (
 // backend's transport). Entropy feeds job ids (default crypto/rand). Stdin
 // answers the y/N prompt of "up" when IsTerminal says a person is there
 // (default: nobody). Dir is a directory inside the repository (default ".")
-// and Repo is owner/repo. Self is how the commands gatehaul prints name it
-// (default "gatehaul"; see detect.DetectSelf).
+// and Repo is owner/repo. Self is how the commands gatehaul prints call it.
 type Config struct {
 	Runner     ghx.Runner
 	Clock      clock.Clock
@@ -73,7 +72,17 @@ type Config struct {
 	IsTerminal func() bool
 	Dir        string
 	Repo       string
-	Self       string
+	Self       Self
+}
+
+// Self is how the commands that gatehaul prints call it, so that they can be
+// run as written, from the same directory: Prefix names the binary (default
+// "gatehaul"; see detect.DetectSelf), Dir and Repo are the -C and --repo of the
+// call, empty when they were not given.
+type Self struct {
+	Prefix string
+	Dir    string
+	Repo   string
 }
 
 // Controller runs the commands.
@@ -107,8 +116,8 @@ func New(cfg Config) *Controller {
 	if cfg.Dir == "" {
 		cfg.Dir = "."
 	}
-	if cfg.Self == "" {
-		cfg.Self = "gatehaul"
+	if cfg.Self.Prefix == "" {
+		cfg.Self.Prefix = "gatehaul"
 	}
 	if cfg.API == nil {
 		backend, clk := cfg.Backend, cfg.Clock
@@ -151,14 +160,29 @@ func DetectRepo(ctx context.Context, r ghx.Runner, dir, flagValue, ghHost string
 var repoRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 // commandLine is a gatehaul command as the user can run it: self (how
-// gatehaul names itself, Config.Self), then args.
-func commandLine(self string, args ...string) string {
-	return strings.Join(append([]string{self}, args...), " ")
+// gatehaul names itself, Config.Self), the verb with the -C and --repo of the
+// call, then args.
+func commandLine(self Self, verb string, args ...string) string {
+	words := []string{self.Prefix, verb}
+	if self.Dir != "" {
+		words = append(words, "-C", shellQuote(self.Dir))
+	}
+	if self.Repo != "" {
+		words = append(words, "--repo", shellQuote(self.Repo))
+	}
+	return strings.Join(append(words, args...), " ")
+}
+
+// elsewhere is s for a command to run from another directory than the one that
+// -C named.
+func (s Self) elsewhere() Self {
+	s.Dir = ""
+	return s
 }
 
 // command is commandLine with the controller's own prefix.
-func (c *Controller) command(args ...string) string {
-	return commandLine(c.Self, args...)
+func (c *Controller) command(verb string, args ...string) string {
+	return commandLine(c.Self, verb, args...)
 }
 
 // CommandString turns the arguments after "--" into the command the host runs:
@@ -313,6 +337,10 @@ func unusable(h host.Host) *out.Error {
 		return &out.Error{Code: out.CodeHostState,
 			Message: fmt.Sprintf("codespace %s (%s) is in state %q, which gatehaul does not know", h.DisplayName, h.Name, h.RawState),
 			Fix:     "wait for it to settle (gh codespace list), or delete it: gh codespace delete -c " + h.Name, Exit: out.ExitInfra}
+	case host.NotFound:
+		return &out.Error{Code: out.CodeHostState,
+			Message: fmt.Sprintf("%s is still listed as %q: it is being deleted", h.DisplayName, h.RawState),
+			Fix:     "wait a minute until gh codespace list no longer shows it, then run gatehaul up again", Exit: out.ExitInfra}
 	}
 	return nil
 }
@@ -362,8 +390,9 @@ func (c *Controller) git(ctx context.Context, args ...string) (ghx.Result, error
 }
 
 // commit returns the full commit id and the full ref name to send: HEAD or the
-// given ref. A detached HEAD, a bare commit id and a ref that is not a branch
-// all use the ref "HEAD" for the branch key.
+// given ref. A branch, a tag and a remote branch keep their full name, so that
+// each has its own branch key; what git cannot name (a detached HEAD, a bare
+// commit id, an expression such as HEAD~1) uses the ref "HEAD".
 func (c *Controller) commit(ctx context.Context, ref string) (sha, fullRef string, e *out.Error) {
 	fullRef = "HEAD"
 	if ref == "" {
@@ -391,9 +420,10 @@ func (c *Controller) commit(ctx context.Context, ref string) (sha, fullRef strin
 				Fix: "git branch -a, then gatehaul run <ref> -- <cmd>", Exit: out.ExitUsage}
 		}
 		sha = strings.TrimSpace(string(res.Stdout))
-		if res, err := c.git(ctx, "rev-parse", "--symbolic-full-name", "--end-of-options", ref); err == nil && res.OK() {
-			if s, _, _ := strings.Cut(strings.TrimSpace(string(res.Stdout)), "\n"); strings.TrimSpace(s) != "" {
-				fullRef = strings.TrimSpace(s)
+		// Without --verify, rev-parse prints "--end-of-options" back, before the ref.
+		if res, err := c.git(ctx, "rev-parse", "--verify", "--symbolic-full-name", "--end-of-options", ref); err == nil && res.OK() {
+			if s := strings.TrimSpace(string(res.Stdout)); s != "" {
+				fullRef = s
 			}
 		}
 	}

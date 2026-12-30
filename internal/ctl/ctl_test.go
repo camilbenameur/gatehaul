@@ -617,15 +617,18 @@ func TestUpSuggestsTheSameRepositoryAndBinary(t *testing.T) {
 	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	bare := Self{Prefix: "/opt/gatehaul"}
 	for _, c := range []struct {
 		name, code, fix string
 		yes             bool
+		self            Self
 	}{
-		{"no terminal", "confirmation_required", want, false},
-		{"lock busy", "lock_busy", "wait for it to finish, then run: " + want, true},
+		{"no terminal", "confirmation_required", want, false, bare},
+		{"lock busy", "lock_busy", "wait for it to finish, then run: " + want, true, bare},
+		{"--repo given", "confirmation_required", want, false, Self{Prefix: "/opt/gatehaul", Repo: "other/project"}},
 	} {
 		e := newEnv(t)
-		e.c.Repo, e.c.Self = "other/project", "/opt/gatehaul"
+		e.c.Repo, e.c.Self = "other/project", c.self
 		e.c.Cache = job.NewCache(notADir) // the lock cannot be taken under a file
 		if code := e.c.Up(context.Background(), UpOptions{N: 1, Max: 2, Yes: c.yes, JSON: true}); code != out.ExitInfra {
 			t.Fatalf("%s: exit %d, want 5", c.name, code)

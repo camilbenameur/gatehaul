@@ -457,6 +457,35 @@ func TestNoHostsFixNamesGatehaulAsNextLinesDo(t *testing.T) {
 	}
 }
 
+// Doctor is ready only for a list of codespaces that gatehaul run accepts.
+func TestHostsThatRunRefusesAreReported(t *testing.T) {
+	cs := func(name, label, state string) string {
+		return `{"name":"` + name + `","displayName":"` + label + `","state":"` + state + `","repository":"acme/widget"}`
+	}
+	for _, c := range []struct {
+		name  string
+		list  []string
+		level out.Level
+		code  out.Code
+		fix   string
+	}{
+		{"failed", []string{cs("cs-a", "gatehaul-1", "Failed")}, out.LevelError, out.CodeHostState, "gh codespace delete -c cs-a"},
+		{"unknown state", []string{cs("cs-a", "gatehaul-1", "Weird")}, out.LevelError, out.CodeHostState, "gh codespace delete -c cs-a"},
+		{"being deleted", []string{cs("cs-a", "gatehaul-1", "Deleted")}, out.LevelError, out.CodeHostState, "wait a minute"},
+		{"one number twice", []string{cs("cs-a", "gatehaul-1", "Available"), cs("cs-b", "gatehaul-1", "Available")}, out.LevelError, out.CodeHostState, "gh codespace delete -c cs-b"},
+		{"no number", []string{cs("cs-a", "gatehaul-dev", "Available")}, out.LevelWarning, out.CodeNoHosts, ""},
+		{"one of two can be used", []string{cs("cs-a", "gatehaul-1", "Failed"), cs("cs-b", "gatehaul-2", "Shutdown")}, out.LevelOK, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := run(t, scenario(response{prefix: []string{"gh", "codespace", "list"}, res: ghx.Stdout("[" + strings.Join(c.list, ",") + "]")}), "")
+			got := expect(t, r, "hosts", c.level, c.code)
+			if !strings.Contains(got.Fix, c.fix) || r.OK != (c.level != out.LevelError) {
+				t.Errorf("OK = %v, check %+v; want a Fix with %q", r.OK, got, c.fix)
+			}
+		})
+	}
+}
+
 func TestHostListFailureIsClassified(t *testing.T) {
 	r := run(t, scenario(response{
 		prefix: []string{"gh", "codespace", "list"},

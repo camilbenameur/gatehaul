@@ -36,6 +36,20 @@ func DefaultCommand(parser string) string {
 	return ""
 }
 
+// ParserOf is the parser that counts cmd: ParserAuto becomes that of the
+// default command when cmd is one, so that the detected gate and the same
+// command typed by hand are one gate.
+func ParserOf(parser, cmd string) string {
+	if parser == ParserAuto {
+		for _, p := range []string{ParserGoTestJSON, ParserJUnit} {
+			if cmd == DefaultCommand(p) {
+				return p
+			}
+		}
+	}
+	return parser
+}
+
 // Prefix starts every line of the JUnit report that Wrap prints. The nonce is
 // drawn by the controller for each job, so that a line of ordinary output does
 // not look like a report.
@@ -54,9 +68,15 @@ func Pattern(nonce string) string {
 // report can be written; when it holds one, it is printed after the command,
 // one element per line, each line starting with Prefix(nonce). The status of
 // cmd is the status of the job. The nonce is hexadecimal.
+//
+// The results that go test cached are expired first: it would print their
+// events again without running the tests, and Count cannot tell them apart. The
+// environment of cmd is left alone (GOFLAGS=-count=1 would override the flags
+// of a Makefile), and so is the build cache.
 func Wrap(cmd, nonce string) string {
 	return "GATEHAUL_JUNIT=$(mktemp) || exit 1\n" +
 		"export GATEHAUL_JUNIT\n" +
+		"GOTOOLCHAIN=local go clean -testcache >/dev/null 2>&1 || true\n" +
 		"(\n" + cmd + "\n)\n" +
 		"gatehaul_rc=$?\n" +
 		"if [ -s \"$GATEHAUL_JUNIT\" ]; then\n" +

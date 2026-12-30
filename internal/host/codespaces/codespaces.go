@@ -124,6 +124,20 @@ func (b *Backend) Discover(ctx context.Context) ([]host.Host, error) {
 	if err != nil {
 		return nil, b.failure(ctx, "codespace list", err)
 	}
+	hosts, e := Hosts(list)
+	if e != nil {
+		return nil, e
+	}
+
+	b.mu.Lock()
+	b.cache, b.cachedAt, b.cached = append([]host.Host(nil), hosts...), b.Clock.Now(), true
+	b.mu.Unlock()
+	return hosts, nil
+}
+
+// Hosts are the codespaces of list that gatehaul may use: those whose display
+// name is gatehaul-<n>, ordered by n. Two with the same number are an error.
+func Hosts(list []ghx.Codespace) ([]host.Host, *out.Error) {
 	hosts := make([]host.Host, 0, len(list))
 	byNum := map[int]string{}
 	for _, c := range list {
@@ -155,10 +169,6 @@ func (b *Backend) Discover(ctx context.Context) ([]host.Host, error) {
 		})
 	}
 	sort.SliceStable(hosts, func(i, j int) bool { return hosts[i].Num < hosts[j].Num })
-
-	b.mu.Lock()
-	b.cache, b.cachedAt, b.cached = append([]host.Host(nil), hosts...), b.Clock.Now(), true
-	b.mu.Unlock()
 	return hosts, nil
 }
 

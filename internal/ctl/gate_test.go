@@ -315,6 +315,7 @@ func TestGateWithAGoModuleRunsGoTestJSONForReal(t *testing.T) {
 		t.Skip("go is not on PATH")
 	}
 	e := newE2E(t)
+	e.backend.Env = nil // the usual Go cache: an empty one would compile the standard library
 	e.commit(map[string]string{
 		"go.mod":       "module example.com/tiny\n\ngo 1.22\n",
 		"tiny.go":      "package tiny\n\nfunc Add(a, b int) int { return a + b }\n",

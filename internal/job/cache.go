@@ -37,6 +37,11 @@ type Dispatch struct {
 	Fingerprint string `json:"fingerprint"`
 	SubmittedAt string `json:"submitted_at"`
 
+	// Asked is the ref as it was typed ("" for HEAD) and TimeoutS the --timeout
+	// in seconds: with Cmd and Dir, what it takes to run the job again.
+	Asked    string `json:"asked,omitempty"`
+	TimeoutS int64  `json:"timeout_s,omitempty"`
+
 	// Top is the top level of the work tree the job was dispatched from (a gen
 	// job only): its patch is applied there and nowhere else.
 	Top string `json:"top,omitempty"`

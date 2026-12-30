@@ -77,6 +77,8 @@ const (
 	MaxLogFile     = 16 << 20         // a job that writes more than this is stopped (failed, truncated)
 	MaxProbeJobs   = 50               // probe lists at most this many queued jobs
 	ProbeCmdBytes  = 512              // and the first bytes of each one's command
+	MaxJobTimeout  = 24 * time.Hour   // the runner refuses a longer --timeout
+	MaxTailLines   = 100000           // and more lines of tail in one log call
 )
 
 // IDPattern is a job id: the host number, then a ULID (Crockford base32).
@@ -267,6 +269,14 @@ const (
 	ErrCodeDiskFull       = "disk_full"
 	ErrCodeNoPatch        = "no_patch"        // not a gen job, not finished, or it failed
 	ErrCodePatchTooLarge  = "patch_too_large" // over MaxPatchBytes
+)
+
+// Messages of the bad_request answers that refuse a log option. The same code
+// answers a request that did not arrive whole: only the message tells them apart.
+const (
+	MsgBadGrep    = "invalid grep pattern"
+	MsgBadSince   = "invalid since"      // not a number of at most 10 digits
+	MsgLargeSince = "since is too large" // over the runner's limit
 )
 
 // RemoteError is a runner that answered with an ErrorResponse.
