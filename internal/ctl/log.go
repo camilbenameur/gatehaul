@@ -3,6 +3,7 @@ package ctl
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 
 	"github.com/camilbenameur/gatehaul/internal/host"
@@ -79,11 +80,10 @@ func (c *Controller) Log(ctx context.Context, o LogOptions) int {
 		if remoteCode(err) == runner.ErrCodeUnknownJob {
 			return c.fail(o.JSON, c.unknownLog(ctx, h, d))
 		}
-		oe := runnerError(err, h)
-		if remoteCode(err) == runner.ErrCodeBadRequest && o.Grep != "" {
-			oe.Fix = "--grep takes an extended regular expression, as grep -E does; escape a literal parenthesis or bracket: " + c.command("log", d.ID, "--grep", `'foo\('`)
+		if oe := c.refusedOption(err, h, d.ID); oe != nil {
+			return c.fail(o.JSON, oe)
 		}
-		return c.fail(o.JSON, oe)
+		return c.fail(o.JSON, runnerError(err, h))
 	}
 	data, derr := base64.StdEncoding.DecodeString(chunk.DataB64)
 	if derr != nil {
@@ -110,6 +110,27 @@ func (c *Controller) Log(ctx context.Context, o LogOptions) int {
 		fmt.Fprintf(c.Stdout, "next: %s\n", next)
 	}
 	return out.ExitOK
+}
+
+// refusedOption is the usage error of a log option that the runner of h
+// refuses, or nil: there is nothing to repair on the host then. The runner also
+// answers bad_request to a request that did not arrive whole, so only the
+// message says which it is.
+func (c *Controller) refusedOption(err error, h host.Host, id string) *out.Error {
+	var re *runner.RemoteError
+	if !errors.As(err, &re) || re.Code != runner.ErrCodeBadRequest {
+		return nil
+	}
+	var fix string
+	switch re.Message {
+	case runner.MsgBadGrep:
+		fix = "--grep takes an extended regular expression, as grep -E does; escape a literal parenthesis or bracket: " + c.command("log", id, "--grep", `'foo\('`)
+	case runner.MsgBadSince, runner.MsgLargeSince:
+		fix = "give --since a cursor that an earlier log call printed (gatehaul help)"
+	default:
+		return nil
+	}
+	return usageError(fmt.Sprintf("%s refused the request: %s", h.DisplayName, re.Message), fix)
 }
 
 // unknownLog explains why a host has no log for d: a recreated host, or not.

@@ -380,15 +380,24 @@ func exitFor(rs []*jobResult, any bool) int {
 		if !r.done {
 			continue
 		}
-		switch ec := r.exit(); {
-		case ec == out.ExitInfra:
+		switch r.exit() {
+		case out.ExitOK:
+		case out.ExitRed:
+			if code == out.ExitOK {
+				code = out.ExitRed
+			}
+		case out.ExitFalseGreen:
+			if code != out.ExitInfra && code != out.ExitPatchRefused {
+				code = out.ExitFalseGreen
+			}
+		case out.ExitPatchRefused:
+			if code != out.ExitInfra {
+				code = out.ExitPatchRefused
+			}
+		default:
+			// Infrastructure, and any code without a rank here: a job that did
+			// not end well never counts as a success.
 			code = out.ExitInfra
-		case ec == out.ExitPatchRefused && code != out.ExitInfra:
-			code = out.ExitPatchRefused
-		case ec == out.ExitFalseGreen && code != out.ExitInfra && code != out.ExitPatchRefused:
-			code = out.ExitFalseGreen
-		case ec == out.ExitRed && code == out.ExitOK:
-			code = out.ExitRed
 		}
 	}
 	return code

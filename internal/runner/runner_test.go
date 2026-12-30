@@ -111,6 +111,11 @@ func TestScriptSharesTheContractsLimitsAndPatterns(t *testing.T) {
 		"PROBE_CMD_BYTES=" + strconv.Itoa(runner.ProbeCmdBytes),
 		fmt.Sprintf("get_uint timeout_s 0 %d\n", int(runner.MaxJobTimeout/time.Second)),
 		fmt.Sprintf("get_uint tail_lines 0 %d\n", runner.MaxTailLines),
+		// The refusals that the controller reads by their message.
+		`die bad_request "` + runner.MsgBadGrep + `"`,
+		"get_uint since ",
+		`die bad_request "invalid $1"`,
+		`die bad_request "$1 is too large"`,
 		"'" + runner.IDPattern.String() + "'",
 		"'" + runner.KeyPattern.String() + "'",
 		"'" + runner.SHAPattern.String() + "'",

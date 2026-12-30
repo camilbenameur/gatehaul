@@ -271,6 +271,14 @@ const (
 	ErrCodePatchTooLarge  = "patch_too_large" // over MaxPatchBytes
 )
 
+// Messages of the bad_request answers that refuse a log option. The same code
+// answers a request that did not arrive whole: only the message tells them apart.
+const (
+	MsgBadGrep    = "invalid grep pattern"
+	MsgBadSince   = "invalid since"      // not a number of at most 10 digits
+	MsgLargeSince = "since is too large" // over the runner's limit
+)
+
 // RemoteError is a runner that answered with an ErrorResponse.
 type RemoteError struct {
 	Code    string
