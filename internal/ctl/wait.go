@@ -154,7 +154,8 @@ func (c *Controller) cacheWarn(err error) {
 // waitJobs polls the hosts of ds in slices until every job (all) or any job
 // ended, or block passed on the controller's clock. A host that cannot be used
 // does not stop the wait for the others: its jobs carry the error. Only when no
-// job could be followed is an error returned, without results.
+// job could be followed, all for the same reason, is that error returned,
+// without results.
 func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, block time.Duration) ([]*jobResult, *out.Error) {
 	for _, d := range ds {
 		if e := c.checkRepo(d); e != nil {
@@ -259,10 +260,12 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 	}
 }
 
-// followed returns rs, or the first error when no job could be followed.
+// followed returns rs, or their error when no job could be followed and all for
+// the same reason: the error is then the whole answer. Errors that differ are
+// reported with their jobs, or only one of them would be told.
 func followed(rs []*jobResult) ([]*jobResult, *out.Error) {
 	for _, r := range rs {
-		if r.err == nil {
+		if r.err == nil || *r.err != *rs[0].err {
 			return rs, nil
 		}
 	}

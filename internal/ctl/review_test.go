@@ -487,6 +487,28 @@ func TestWaitForAJobOfAHostThatCannotBeUsed(t *testing.T) {
 	}
 }
 
+// When the jobs failed for different reasons, one error is not the whole answer,
+// and the order of the ids must not choose which one is told.
+func TestWaitReportsEveryJobWhenTheirErrorsDiffer(t *testing.T) {
+	b := "2-01JB0000000000000000000002"
+	failed := running(2)
+	failed.State, failed.RawState = host.Failed, "Failed"
+	for _, ids := range [][]string{{mineID, b}, {b, mineID}} {
+		e := newEnv(t, running(1), failed)
+		seedHost(t, e, mineID, 1, "cs-1")
+		seedHost(t, e, b, 2, "cs-2")
+		e.api.waitFn = refuseUnknown(mineID, "running")
+		code := e.c.Wait(context.Background(), WaitOptions{IDs: ids, Block: time.Minute})
+		s, se := e.stdout.String(), e.stderr.String()
+		if code != out.ExitInfra || !strings.Contains(s, "job="+mineID+" ") || !strings.Contains(s, "job="+b+" ") {
+			t.Errorf("%v: exit %d, stdout %q", ids, code, s)
+		}
+		if !strings.Contains(se, "does not know job "+mineID) || !strings.Contains(se, "gh codespace delete -c cs-2") {
+			t.Errorf("%v: stderr %q", ids, se)
+		}
+	}
+}
+
 func TestUnknownJobOnTheSameHostIsRecordedAsFinished(t *testing.T) {
 	e := newEnv(t, running(1))
 	id := "1-01JB0000000000000000000001"
