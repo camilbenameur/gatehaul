@@ -96,6 +96,9 @@ func TestSensitivity(t *testing.T) {
 		{"pkg/lefthook.go", false, false},
 		{".claude-plugin/plugin.json", false, false},
 		{".github/actions-notes.md", false, false},
+		// An action kept elsewhere is not recognised, and the docs say so.
+		{"action.yml", false, false},
+		{"actions/setup/action.yml", false, false},
 		{"CLAUDE.md", true, false},
 		{"sub/agents.md", true, false},
 		{"Makefile", true, false},
