@@ -43,8 +43,8 @@ func Prefix(nonce string) string { return "@@gatehaul-" + nonce + "@@ " }
 
 // Pattern is the extended regular expression that keeps, in the job's log,
 // only the lines the count needs: the result events of go test -json and the
-// lines of the JUnit report. The host filters the log with it, one chunk at a
-// time, so that a log of megabytes costs little to fetch.
+// lines of the JUnit report. The host searches the log with it and returns only
+// the matching lines, so that a log of megabytes costs little to fetch.
 func Pattern(nonce string) string {
 	return `"Action":"(pass|fail|skip)"|^` + Prefix(nonce)
 }
