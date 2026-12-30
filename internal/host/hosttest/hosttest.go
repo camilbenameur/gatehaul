@@ -74,6 +74,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"log_filters", scenarioLog},
 		{"log_longer_than_an_answer", scenarioLongLog},
 		{"long_matching_line_comes_whole", scenarioLongMatch},
+		{"log_pattern_waits_for_the_end_of_a_line", scenarioUnfinishedLine},
 		{"request_validation", scenarioValidation},
 		{"script_is_ascii_lf", scenarioScript},
 		{"queued_job_is_replayed_once", scenarioQueuedReplay},
@@ -101,6 +102,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"job_of_a_submit_still_at_work_is_queued", scenarioSubmitting},
 		{"full_disk_does_not_block_the_host", scenarioFullDisk},
 		{"full_disk_on_a_new_host", scenarioFullDiskNewHost},
+		{"job_cancelled_on_a_full_disk_never_runs", scenarioFullDiskCancelQueued},
 		{"submit_cleans_the_host_once_a_day", scenarioDailyGC},
 	}
 	for _, sc := range scenarios {
@@ -1065,6 +1067,30 @@ func scenarioLongMatch(t *testing.T, b host.Backend) {
 	}
 }
 
+// scenarioUnfinishedLine: a pattern is not tried on the line that a running job
+// has not ended yet, even one longer than what is asked for.
+func scenarioUnfinishedLine(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	req := r.reqTimeout(`printf 'FAIL %0100d' 0; sleep 30`, r.commit("a.txt", "one\n"), 60*time.Second)
+	r.submit(req)
+	var ch runner.LogChunk
+	r.poll("the start of the line is in the log", func() bool {
+		var err error
+		ch, err = r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "FAIL", MaxBytes: 10})
+		if err != nil {
+			t.Fatalf("log: %v", err)
+		}
+		return ch.Size == 105
+	})
+	if ch.State != "running" || ch.DataB64 != "" || ch.Cursor != 0 || ch.Truncated {
+		t.Errorf("log = %+v, want nothing yet and the cursor at 0", ch)
+	}
+	if _, err := r.c.Cancel(t.Context(), req.ID); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	r.noProcs(req.ID)
+}
+
 // unknownID is a well-formed id that no job has.
 func (r *rig) unknownID() string { return fmt.Sprintf("%d-01TEST%020d", r.h.Num, 99999) }
 
@@ -1888,6 +1914,29 @@ func scenarioGenPruned(t *testing.T, b host.Backend) {
 	wantContains(t, "patch", patch, "c.txt")
 	if strings.Contains(patch, "w.bat") || st.TreeDirty {
 		t.Errorf("tree_dirty_after %v, patch = %q; want c.txt only", st.TreeDirty, patch)
+	}
+}
+
+// scenarioFullDiskCancelQueued: the end of a queued job cannot be recorded on a
+// full disk, but the cancel is: the job is launched again and does not run.
+func scenarioFullDiskCancelQueued(t *testing.T, b host.Backend) {
+	inj := injector(t, b)
+	r := newRig(t, b)
+	first, queued := queuedBehindARunningJob(r, "echo never")
+	restart(t, queued.ID) // its shell could not write its end either
+
+	fullDisk(t, inj)
+	_, err := r.c.Cancel(t.Context(), queued.ID)
+	wantRemote(t, err, runner.ErrCodeDiskFull)
+
+	inj.SetEnv("BASH_ENV=") // there is room again
+	r.age(filepath.Join(r.jobDir(queued.ID), "meta.json"), 5*time.Minute)
+	if _, err := r.c.Cancel(t.Context(), first.ID); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	wantState(t, r.waitDone(queued.ID), "cancelled")
+	if strings.Contains(r.logText(queued.ID), "never") {
+		t.Errorf("a cancelled job ran")
 	}
 }
 
