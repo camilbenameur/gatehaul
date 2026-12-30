@@ -2,6 +2,8 @@ package ctl
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +125,43 @@ func TestFirstGateSentTwiceAndNeverCountedIsForgotten(t *testing.T) {
 	e.wantGate(gateCmd("go test -json ./..."), out.ExitOK, "gate: green, 3 tests")
 }
 
+// A first gate that no host ever received approved nothing: the next one is the
+// first use.
+func TestFirstGateThatWasNeverSentIsNotRemembered(t *testing.T) {
+	first := gateCmd("go test ./...")
+	for _, c := range []struct {
+		name string
+		play func(e *genEnv)
+	}{
+		{"there is no codespace yet", func(e *genEnv) {
+			be := e.c.Backend.(*fakeBackend)
+			hosts := be.hosts
+			be.hosts = nil
+			e.wantGate(first, out.ExitInfra, "gatehaul up")
+			be.hosts = hosts
+		}},
+		{"--timeout is refused", func(e *genEnv) {
+			o := first
+			o.Prio, o.Timeout, o.Block = DefaultPrio, 25*time.Hour, time.Second
+			e.reset()
+			if code := e.c.Gate(context.Background(), o); code != out.ExitUsage {
+				e.t.Fatalf("exit %d, want 2; stderr %q", code, e.stderr.String())
+			}
+		}},
+		{"the host cannot be reached", func(e *genEnv) {
+			e.api.submitErrs = []error{fmt.Errorf("ssh: %w", runner.ErrNotStarted)}
+			e.wantGate(first, out.ExitInfra, "cannot reach gatehaul-1")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newGenEnv(t)
+			c.play(e)
+			e.host("succeeded", goPass3)
+			e.wantGate(gateCmd("go test -json ./..."), out.ExitOK, "gate approved on first use")
+		})
+	}
+}
+
 // An approval that stands is never dropped: each case ends with another command
 // that must still be refused.
 func TestGateApprovalThatMustStand(t *testing.T) {
@@ -173,6 +212,19 @@ func TestGateApprovalThatMustStand(t *testing.T) {
 		{"a later job of the same gate could not be counted, the first one is still running", func(e *genEnv) {
 			ids := e.pendingGates(first, 2)
 			e.ends(ids[1], plainOutput, out.ExitFalseGreen, "code=unverifiable")
+		}},
+		{"the answer to the first gate was lost", func(e *genEnv) {
+			e.api.submitErrs = []error{fmt.Errorf("cut: %w", runner.ErrOutcomeUnknown)}
+			e.wantGate(first, out.ExitInfra, "may exist")
+		}},
+		{"the first gate was accepted, then could not be waited for", func(e *genEnv) {
+			e.api.waitFn = func(runner.WaitRequest) ([]runner.JobStatus, error) { return nil, errors.New("boom") }
+			e.wantGate(first, out.ExitInfra, "was accepted and keeps running")
+		}},
+		{"a second send of the same gate failed while the first job was running", func(e *genEnv) {
+			e.pendingGates(first, 1)
+			e.api.submitErrs = []error{fmt.Errorf("ssh: %w", runner.ErrNotStarted)}
+			e.wantGate(first, out.ExitInfra, "cannot reach gatehaul-1")
 		}},
 		{"a person approved it on first use", func(e *genEnv) {
 			e.host("succeeded", plainOutput)

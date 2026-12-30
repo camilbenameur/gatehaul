@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,6 +72,7 @@ func (c *Controller) Gate(ctx context.Context, o GateOptions) int {
 	ro.Gate = spec
 	rs, code := c.dispatch(ctx, ro, runner.KindRun, false)
 	if rs == nil {
+		c.forgetUnsent(ctx, o.Dir, spec)
 		return code
 	}
 	c.judgeFinished(ctx, rs)
@@ -239,6 +241,35 @@ func (c *Controller) settlePolicy(ctx context.Context, d job.Dispatch, v *GateRe
 	if withdrawn {
 		fmt.Fprintln(c.Stderr, "gate approval withdrawn: no gate sent under this first approval could be counted, so the corrected command will be approved on first use")
 	}
+}
+
+// forgetUnsent takes the job of spec, the gate of the directory dir, out of the
+// approval when no host can have received it: dispatch keeps the record of
+// every job that may exist. A first gate that was never sent approved nothing.
+func (c *Controller) forgetUnsent(ctx context.Context, dir string, spec *job.GateSpec) {
+	jobs, err := c.Cache.List()
+	if err != nil {
+		c.cacheWarn(err) // the job may exist: the approval stands
+		return
+	}
+	if slices.ContainsFunc(jobs, func(d job.Dispatch) bool { return d.Gate != nil && d.Gate.Nonce == spec.Nonce }) {
+		return
+	}
+	subdir, e := cleanSubdir(dir, "gatehaul gate")
+	if e != nil {
+		return // gateSpec refuses it before anything is approved
+	}
+	// Also after an interrupt, which is one way not to send a job.
+	release, err := c.lockPolicies(context.WithoutCancel(ctx))
+	if err != nil {
+		c.cacheWarn(err)
+		return
+	}
+	defer func() { _ = release() }()
+	// Nothing is printed: the error of the send is already out, and it must
+	// stay the last thing on stderr.
+	_, err = gate.Policies{Dir: c.Cache.Dir()}.Withdraw(c.Repo, subdir, spec.Nonce)
+	c.cacheWarn(err)
 }
 
 // judgeFinished computes the verdict of every gate job in rs whose command
