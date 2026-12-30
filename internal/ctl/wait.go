@@ -394,8 +394,8 @@ func (c *Controller) unknownJob(ctx context.Context, h host.Host, r *jobResult) 
 // Stages of the jobs that the controller itself marks lost. The cache keeps the
 // stage, so that the code (host_replaced, host_gone) survives a restart.
 const (
-	stageReplaced = "host"
-	stageGone     = "host_gone"
+	stageReplaced = job.StageHostReplaced
+	stageGone     = job.StageHostGone
 	stageUnknown  = "unknown_job"
 )
 

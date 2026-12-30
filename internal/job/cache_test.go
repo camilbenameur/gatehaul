@@ -343,3 +343,64 @@ func TestFindLatestGen(t *testing.T) {
 		t.Fatalf("other commit: err = %v", err)
 	}
 }
+
+// A lost deduced from a list of codespaces is not an answer of the host, unlike
+// every other terminal state.
+func TestLostByAListGivesWayToTheHost(t *testing.T) {
+	const id = "1-01JB0000000000000000000001"
+	for _, tc := range []struct {
+		old    runner.JobStatus
+		byList bool
+	}{
+		{runner.JobStatus{State: "lost", Stage: StageHostGone, HostID: "hid-1"}, true},
+		{runner.JobStatus{State: "lost", Stage: StageHostReplaced}, true},
+		{runner.JobStatus{State: "lost", Stage: StageHostReplaced, HostID: "hid-2"}, false},
+		{runner.JobStatus{State: "lost", Stage: "reconcile", HostID: "hid-1"}, false},
+		{runner.JobStatus{State: "succeeded"}, false},
+	} {
+		c := NewCache(t.TempDir())
+		tc.old.ID = id
+		for _, s := range []runner.JobStatus{tc.old, {ID: id, State: "running"}} {
+			if err := c.SaveStatus(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := !c.IsTerminal(id); got != tc.byList {
+			t.Errorf("%+v: replaced %v, want %v", tc.old, got, tc.byList)
+		}
+	}
+}
+
+// A job lost by a list stands for the pending one only while nothing better is
+// known of the command.
+func TestFindActiveFallsBackToAJobLostByAList(t *testing.T) {
+	ids := []string{"1-01JB0000000000000000000001", "1-01JB0000000000000000000002"}
+	lost := runner.JobStatus{State: "lost", Stage: StageHostGone}
+	ended := runner.JobStatus{State: "succeeded"}
+	pending := runner.JobStatus{State: "running"}
+	for name, tc := range map[string]struct {
+		first, second runner.JobStatus
+		want          string // "" for none
+	}{
+		"a pending job wins":        {lost, pending, ids[1]},
+		"the lost one stands in":    {ended, lost, ids[1]},
+		"ended for good after it":   {lost, ended, ""},
+		"both ended for good":       {ended, ended, ""},
+		"pending before a lost one": {pending, lost, ids[0]},
+	} {
+		c := NewCache(t.TempDir())
+		for i, s := range []runner.JobStatus{tc.first, tc.second} {
+			s.ID = ids[i]
+			if err := c.SaveDispatch(Dispatch{ID: ids[i], Repo: "o/r", SHA: "abc"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.SaveStatus(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		d, err := c.FindActive("o/r", "abc")
+		if d.ID != tc.want || tc.want == "" && !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: got %q, %v, want %q", name, d.ID, err, tc.want)
+		}
+	}
+}

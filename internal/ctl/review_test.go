@@ -262,6 +262,36 @@ func TestJobOfAHostThatIsListedAgainIsNotLost(t *testing.T) {
 	}
 }
 
+// The answer of the host must reach the cache: wait and cancel without an id
+// only look there, and else tell the caller to start the command again.
+func TestAHostThatIsListedAgainIsFoundWithoutAnID(t *testing.T) {
+	for name, askByID := range map[string]bool{"after a wait by id": true, "straight away": false} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			seedHost(t, e, mineID, 1, "cs-1")
+			e.api.waitFn = e.advanceWait("running")
+			ctx := context.Background()
+			if code := e.c.Wait(ctx, WaitOptions{IDs: []string{mineID}}); code != out.ExitInfra {
+				t.Fatalf("exit %d, want 5", code)
+			}
+			e.be.hosts = []host.Host{running(1)}
+			if askByID {
+				e.c.Wait(ctx, WaitOptions{IDs: []string{mineID}})
+				if st, _, err := e.cache.LoadStatus(mineID); err != nil || st.State != "running" {
+					t.Fatalf("recorded %q, %v, want what the host said", st.State, err)
+				}
+			}
+			e.stdout.Reset()
+			if code := e.c.Wait(ctx, WaitOptions{}); code != out.ExitRunning {
+				t.Fatalf("wait without an id: exit %d, stderr %q", code, e.stderr.String())
+			}
+			if s := e.stdout.String(); !strings.Contains(s, "job="+mineID+" state=running ") {
+				t.Errorf("stdout %q", s)
+			}
+		})
+	}
+}
+
 func TestWaitJobOfADeletedHostDoesNotFailTheOtherJobs(t *testing.T) {
 	e := newEnv(t, running(2)) // gatehaul-1 no longer exists
 	a, b := "1-01JB0000000000000000000001", "2-01JB0000000000000000000002"

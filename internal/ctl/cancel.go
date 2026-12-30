@@ -134,8 +134,7 @@ func queuedResult(d job.Dispatch) *jobResult {
 // only because a list of codespaces did not show its host is pending again:
 // such a list proves little, that of another account is empty.
 func (r *jobResult) reopened() *jobResult {
-	byList := r.status.Stage == stageGone || r.status.Stage == stageReplaced && r.status.HostID == ""
-	if r.state != job.Lost || !byList {
+	if !job.LostByList(r.status) {
 		return r
 	}
 	return queuedResult(r.d)
