@@ -95,3 +95,62 @@ func TestRerunKeepsTheRefAndTheTimeout(t *testing.T) {
 		}
 	}
 }
+
+// A job sent without a ref tested the branch that was checked out. Once another
+// one is, the command that runs it again has to name that branch.
+func TestRerunNamesTheBranchThatIsNotCheckedOutAnyMore(t *testing.T) {
+	e := newGenEnv(t)
+	e.host("running", "")
+	send := func(ref string) string {
+		t.Helper()
+		e.reset()
+		o := runOpts("make test")
+		o.Ref, o.Block = ref, time.Second
+		if code := e.c.Run(context.Background(), o); code != out.ExitRunning {
+			t.Fatalf("run %q: exit %d; stderr %q", ref, code, e.stderr.String())
+		}
+		return e.api.submits[len(e.api.submits)-1].ID
+	}
+	gitIn(t, e.repo, "checkout", "-q", "-b", "feature")
+	plain, typedHead := send(""), send("HEAD")
+
+	// The host was recreated: every command that says so gives the rerun.
+	e.api.waitFn = func(r runner.WaitRequest) ([]runner.JobStatus, error) {
+		return []runner.JobStatus{{Schema: 1, ID: r.IDs[0], State: "running", HostID: "another-host"}}, nil
+	}
+	e.api.cancelFn = func(id string) (runner.JobStatus, error) {
+		return runner.JobStatus{Schema: 1, ID: id, State: "running", HostID: "another-host"}, nil
+	}
+	check := func(id, want string) {
+		t.Helper()
+		for _, c := range []struct {
+			name string
+			run  func() int
+		}{
+			{"status", func() int { return e.c.Status(context.Background(), StatusOptions{ID: id}) }},
+			{"wait", func() int { return e.c.Wait(context.Background(), WaitOptions{IDs: []string{id}}) }},
+			{"status, ended", func() int { return e.c.Status(context.Background(), StatusOptions{ID: id}) }},
+			{"cancel", func() int { return e.c.Cancel(context.Background(), CancelOptions{ID: id}) }},
+		} {
+			e.reset()
+			c.run()
+			if !strings.Contains(e.stdout.String(), "next: "+want+"\n") {
+				t.Errorf("%s: stdout %q, want next: %s", c.name, e.stdout.String(), want)
+			}
+		}
+	}
+
+	// On the branch itself the command stays the typed one.
+	e.reset()
+	e.c.Wait(context.Background(), WaitOptions{IDs: []string{plain}})
+	if !strings.Contains(e.stdout.String(), "next: gatehaul run -- 'make test'\n") {
+		t.Errorf("on the branch: stdout %q", e.stdout.String())
+	}
+	gitIn(t, e.repo, "checkout", "-q", "main")
+	check(plain, "gatehaul run feature -- 'make test'")
+	check(typedHead, "gatehaul run feature -- 'make test'")
+
+	// A tag of the same name must not be what gets tested.
+	gitIn(t, e.repo, "tag", "feature")
+	check(plain, "gatehaul run refs/heads/feature -- 'make test'")
+}

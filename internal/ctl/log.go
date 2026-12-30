@@ -59,6 +59,7 @@ func (c *Controller) Log(ctx context.Context, o LogOptions) int {
 	if e := c.checkRepo(d); e != nil {
 		return c.fail(o.JSON, e)
 	}
+	d = c.keepBranch(ctx, d)
 	hosts, e := c.discover(ctx)
 	if e != nil {
 		return c.fail(o.JSON, e)

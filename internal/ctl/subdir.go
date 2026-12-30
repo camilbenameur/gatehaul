@@ -1,6 +1,7 @@
 package ctl
 
 import (
+	"context"
 	"fmt"
 	"path"
 	"strings"
@@ -76,6 +77,26 @@ func rerun(self Self, d job.Dispatch) string {
 		}
 	}
 	return s + " -- " + shellQuote(d.Cmd)
+}
+
+// keepBranch returns d with, as the ref that was asked, the branch it was sent
+// from, when no other ref was named (none, or HEAD) and that branch is not
+// checked out any more: rerun would otherwise run the command on another one.
+func (c *Controller) keepBranch(ctx context.Context, d job.Dispatch) job.Dispatch {
+	branch, ok := strings.CutPrefix(d.Ref, "refs/heads/")
+	if !ok || d.Asked != "" && d.Asked != "HEAD" && d.Asked != "@" {
+		return d
+	}
+	if res, err := c.git(ctx, "symbolic-ref", "-q", "HEAD"); err == nil && res.OK() && strings.TrimSpace(string(res.Stdout)) == d.Ref {
+		return d
+	}
+	// A tag of the same name wins over the short name of a branch.
+	res, err := c.git(ctx, "rev-parse", "--verify", "--symbolic-full-name", "--end-of-options", branch)
+	if err != nil || !res.OK() || strings.TrimSpace(string(res.Stdout)) != d.Ref {
+		branch = d.Ref
+	}
+	d.Asked = branch
+	return d
 }
 
 // refName is how the progress line names what is sent.

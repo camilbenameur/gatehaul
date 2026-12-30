@@ -142,7 +142,7 @@ func (c *Controller) waitJobs(ctx context.Context, ds []job.Dispatch, all bool, 
 	res := make([]*jobResult, len(ds))
 	byID := map[string]*jobResult{}
 	for i, d := range ds {
-		r := &jobResult{d: d}
+		r := &jobResult{d: c.keepBranch(ctx, d)}
 		if st, ok, err := c.Cache.LoadStatus(d.ID); err == nil && ok {
 			if s, perr := job.Parse(st.State); perr == nil {
 				r.status, r.state, r.done = st, s, s.Terminal()

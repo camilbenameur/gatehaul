@@ -255,6 +255,7 @@ func (c *Controller) jobStatus(ctx context.Context, o StatusOptions) int {
 	if e := c.checkRepo(d); e != nil {
 		return c.fail(o.JSON, e)
 	}
+	d = c.keepBranch(ctx, d)
 	r := &jobResult{d: d, state: job.Queued, status: runner.JobStatus{ID: d.ID, State: string(job.Queued)}}
 	if st, ok, err := c.Cache.LoadStatus(d.ID); err == nil && ok {
 		if s, perr := job.Parse(st.State); perr == nil {
