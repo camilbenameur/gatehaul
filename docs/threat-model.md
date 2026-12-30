@@ -49,7 +49,9 @@ their own machine.
   is given by the user. Other files that a tool can run, such as `Makefile`,
   `package.json`, `.envrc` or editor settings, are only listed. A script that
   a hook or a `Makefile` calls, or a CI action kept outside `.github/actions/`,
-  may not be listed at all: read the diff before using them. The patch is
+  may not be listed at all: read the diff before using them. Releases up to
+  v0.1.0-alpha.5 refuse less: of this list, only `.github/workflows/`,
+  `.githooks/`, `.husky/` and `gatehaul.toml`. The patch is
   applied only when the working tree is still at the commit that was sent, in
   one transaction, and never twice.
 - **No token in the job.** The job's environment has no token variable, no

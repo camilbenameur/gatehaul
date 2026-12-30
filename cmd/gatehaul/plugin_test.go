@@ -153,6 +153,20 @@ func TestIdleShutdownIsStated(t *testing.T) {
 	}
 }
 
+// TestOlderReleasesRefuseLessIsStated: the skill and the threat model are read
+// from main, also with a released CLI that applies some of the paths they list
+// as refused. The list must say so where it is made.
+func TestOlderReleasesRefuseLessIsStated(t *testing.T) {
+	for _, path := range []string{"skills/gatehaul/SKILL.md", "docs/threat-model.md"} {
+		stated := slices.ContainsFunc(strings.Split(string(readRepoFile(t, path)), "\n- "), func(item string) bool {
+			return strings.Contains(item, ".github/actions/") && strings.Contains(item, "v0.1.0-alpha.5")
+		})
+		if !stated {
+			t.Errorf("%s does not say, with the list of refused paths, that releases up to v0.1.0-alpha.5 refuse less", path)
+		}
+	}
+}
+
 // TestSkillUsesOnlyImplementedCommands keeps the skill from teaching a command
 // that the CLI does not have yet.
 func TestSkillUsesOnlyImplementedCommands(t *testing.T) {
