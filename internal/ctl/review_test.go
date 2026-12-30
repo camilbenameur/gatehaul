@@ -195,6 +195,26 @@ func TestWaitThatEndsWithoutAnAnswerSaysSo(t *testing.T) {
 	}
 }
 
+// The limit docs/SPEC.md gives for lost answers: three in a row leave the job
+// pending, the next one is an error.
+func TestWaitGivesUpAfterMoreThanThreeLostAnswers(t *testing.T) {
+	for lost, want := range map[int]int{3: out.ExitRunning, 4: out.ExitInfra} {
+		e := newEnv(t, running(1))
+		seed(t, e, mineID, headSHA)
+		n := 0
+		e.api.waitFn = func(r runner.WaitRequest) ([]runner.JobStatus, error) {
+			if n++; n <= lost {
+				return nil, fmt.Errorf("wait: %w", runner.ErrOutcomeUnknown)
+			}
+			e.clk.Advance(r.Slice)
+			return []runner.JobStatus{{Schema: 1, ID: mineID, State: "running", HostID: "hid-1"}}, nil
+		}
+		if code := e.c.Wait(context.Background(), WaitOptions{IDs: []string{mineID}, Block: time.Minute}); code != want {
+			t.Errorf("%d lost answers: exit %d, want %d; stderr %q", lost, code, want, e.stderr.String())
+		}
+	}
+}
+
 func TestWaitJobOfARecreatedCodespaceIsLostAndStaysLost(t *testing.T) {
 	e := newEnv(t, running(1)) // its codespace is called cs-1
 	id := "1-01JB0000000000000000000001"
