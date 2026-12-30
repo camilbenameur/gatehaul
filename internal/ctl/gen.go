@@ -89,7 +89,11 @@ func (c *Controller) Apply(ctx context.Context, o ApplyOptions) int {
 	r := rs[0]
 	switch {
 	case !r.done:
-		return c.fail(o.JSON, &out.Error{Code: out.CodeJobNotDone, Message: fmt.Sprintf("job %s is still %s, so it has no patch yet", d.ID, r.state),
+		is := "is still " + string(r.state)
+		if r.state == job.Lost {
+			is = "has not ended" // lost by a list of codespaces, and not confirmed
+		}
+		return c.fail(o.JSON, &out.Error{Code: out.CodeJobNotDone, Message: fmt.Sprintf("job %s %s, so it has no patch yet", d.ID, is),
 			Fix: c.command("wait", d.ID), Exit: out.ExitRunning, ID: d.ID})
 	case r.state != job.Succeeded:
 		return c.fail(o.JSON, &out.Error{Code: out.CodeNoPatch, Message: fmt.Sprintf("job %s ended %s, so it has no patch", d.ID, r.state),

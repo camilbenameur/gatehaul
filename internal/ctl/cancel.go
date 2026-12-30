@@ -132,13 +132,15 @@ func queuedResult(d job.Dispatch) *jobResult {
 
 // reopened is r for a command that looks its host up again. A job recorded lost
 // only because a list of codespaces did not show its host is pending again:
-// such a list proves little, that of another account is empty.
+// such a list proves little, that of another account is empty. Until the host
+// answers, lost stays the last state known of it.
 func (r *jobResult) reopened() *jobResult {
 	if !job.LostByList(r.status) {
 		return r
 	}
 	n := queuedResult(r.d)
-	n.askAgain = true
+	n.askAgain, n.state, n.status.State = true, job.Lost, string(job.Lost)
+	n.status.Reason = "recorded lost while " + r.d.Host + " was not listed, and not confirmed by the host"
 	return n
 }
 

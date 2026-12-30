@@ -335,6 +335,38 @@ func TestWaitAnyStillAsksAboutAJobLostByAList(t *testing.T) {
 	}
 }
 
+// Until the host answers, lost is the last thing known of the job: it was never
+// seen queued.
+func TestJobLostByAListKeepsItsStateUntilTheHostAnswers(t *testing.T) {
+	e := newEnv(t, stopped(1))
+	seedHost(t, e, mineID, 1, "cs-1")
+	if err := e.cache.SaveStatus(runner.JobStatus{Schema: 1, ID: mineID, State: "lost", Stage: stageGone, HostID: "hid-1"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	want := "job=" + mineID + " state=lost host=gatehaul-1 ref=main\n" +
+		"# reason=recorded lost while gatehaul-1 was not listed, and not confirmed by the host\n" +
+		"# gatehaul-1 is stopped (job not checked): lost is the last state seen from here\n" +
+		"next: gatehaul wait " + mineID + "\n"
+	if e.c.Status(ctx, StatusOptions{ID: mineID}); e.stdout.String() != want {
+		t.Errorf("status:\n%s\nwant:\n%s", e.stdout.String(), want)
+	}
+
+	e.be.hosts = []host.Host{running(1)}
+	e.api.waitFn = func(r runner.WaitRequest) ([]runner.JobStatus, error) {
+		e.clk.Advance(r.Slice)
+		return nil, fmt.Errorf("runner wait: %w", context.DeadlineExceeded)
+	}
+	e.stdout.Reset()
+	code := e.c.Wait(ctx, WaitOptions{IDs: []string{mineID}, Block: time.Second, JSON: true})
+	var rep Report
+	decode(t, e.stdout, &rep)
+	if j := jobByID(t, rep, mineID); code != out.ExitRunning || j.State != "lost" || j.Exit != out.ExitRunning ||
+		j.Next != "gatehaul wait "+mineID || len(rep.PendingIDs) != 1 {
+		t.Errorf("wait: exit %d, report %+v", code, rep)
+	}
+}
+
 func TestWaitJobOfADeletedHostDoesNotFailTheOtherJobs(t *testing.T) {
 	e := newEnv(t, running(2)) // gatehaul-1 no longer exists
 	a, b := "1-01JB0000000000000000000001", "2-01JB0000000000000000000002"

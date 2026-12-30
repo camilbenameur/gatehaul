@@ -471,9 +471,13 @@ func exitFor(rs []*jobResult, any bool) int {
 }
 
 // exit is the exit code of one job: that of its state, or that of the patch
-// when the job succeeded but its patch was not applied.
+// when the job succeeded but its patch was not applied. A pending job is still
+// running, whatever was last recorded of it.
 func (r *jobResult) exit() int {
-	if r.done && r.patch != nil && r.patch.err != nil {
+	if !r.done {
+		return out.ExitRunning
+	}
+	if r.patch != nil && r.patch.err != nil {
 		return r.patch.err.Exit
 	}
 	if r.verdict != nil && r.state == job.Succeeded {
