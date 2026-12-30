@@ -73,6 +73,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"lost_job", scenarioLost},
 		{"log_filters", scenarioLog},
 		{"log_longer_than_an_answer", scenarioLongLog},
+		{"long_matching_line_comes_whole", scenarioLongMatch},
 		{"request_validation", scenarioValidation},
 		{"script_is_ascii_lf", scenarioScript},
 		{"queued_job_is_replayed_once", scenarioQueuedReplay},
@@ -1036,6 +1037,32 @@ head -c 150000 /dev/zero | tr '\0' y; echo; echo "FAIL late"; echo end`, sha)
 
 	_, err := r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "foo("})
 	wantRemote(t, err, runner.ErrCodeBadRequest)
+}
+
+// scenarioLongMatch: the pieces of a matching line longer than an answer add up
+// to the line, even when what is left of it does not match the pattern by itself.
+func scenarioLongMatch(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	req := r.req(`printf 'skip\nFAIL '; head -c 250000 /dev/zero | tr '\0' y; printf ' END\nFAIL next\n'`, r.commit("a.txt", "one\n"))
+	r.submit(req)
+	wantState(t, r.waitDone(req.ID), "succeeded")
+	want := "FAIL " + strings.Repeat("y", 250_000) + " END\nFAIL next\n"
+	lr := runner.LogRequest{ID: req.ID, Grep: "^FAIL"}
+	var got string
+	for calls := 0; calls < 10; calls++ {
+		ch, err := r.c.Log(t.Context(), lr)
+		if err != nil {
+			t.Fatalf("log %+v: %v", lr, err)
+		}
+		got += decode(t, ch.DataB64)
+		if !ch.Truncated {
+			break
+		}
+		lr.Since = ch.Cursor
+	}
+	if got != want {
+		t.Errorf("the pieces add up to %d bytes ending in %q, want the %d bytes of the two lines", len(got), got[max(0, len(got)-20):], len(want))
+	}
 }
 
 // unknownID is a well-formed id that no job has.

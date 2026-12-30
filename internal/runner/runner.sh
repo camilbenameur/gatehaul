@@ -1007,11 +1007,38 @@ grep_first() {
   if [ "$n" -gt 0 ]; then
     REPLY=$(log_matches -m "$n" | base64 -w0) || true
   else
-    # One line longer than an answer: its first bytes now, the rest next time.
+    # One line longer than an answer: its first bytes now, the rest next time
+    # (see grep_rest).
     REPLY=$(log_matches -m 1 | head -c "$1" | base64 -w0) || true
     CURSOR=$((CURSOR + $1))
   fi
   return 1
+}
+
+# grep_rest MAX: when what is read starts inside a line that matches, the rest of
+# that line, up to MAX bytes, base64 in REPLY, with CURSOR after it: the pattern
+# is for the whole line, not for what is left of it. LOG_START and LOG_LEN move
+# past what was taken. Returns 1 when the read does not start inside such a line,
+# 2 when some of the line is left.
+grep_rest() {
+  local before n rc=0
+  if [ "$LOG_START" -eq 0 ] || [ "$LOG_LEN" -eq 0 ] \
+    || [ "$(tail -c "+$LOG_START" -- "$LOG_FILE" | head -c 1 | od -An -tx1 | tr -d ' \n')" = 0a ]; then
+    return 1
+  fi
+  before=$(head -c "$LOG_START" -- "$LOG_FILE" | tail -n 1 | wc -c)
+  grep -a -E -q -f <(printf '%s' "$LOG_PAT" | base64 -d) \
+    < <(tail -c "+$((LOG_START - before + 1))" -- "$LOG_FILE" | head -n 1) || return 1
+  n=$(log_range | head -n 1 | wc -c) || true
+  if [ "$n" -gt "$1" ]; then
+    n=$1
+    rc=2
+  fi
+  REPLY=$(log_range | head -c "$n" | base64 -w0) || true
+  CURSOR=$((LOG_START + n))
+  LOG_LEN=$((LOG_LEN - n))
+  LOG_START=$CURSOR
+  return "$rc"
 }
 
 # grep_last LINES MAX: the last LINES matches, less the first ones when they do
@@ -1104,7 +1131,13 @@ cmd_log() {
   if [ -n "$LOG_PAT" ] && [ "$tl" -gt 0 ]; then
     grep_last "$tl" "$maxb"
   elif [ -n "$LOG_PAT" ]; then
-    grep_first "$maxb" || trunc=true
+    rc=0
+    grep_rest "$maxb" || rc=$?
+    case $rc in
+      0) if log_matches -q; then trunc=true; fi ;;
+      1) grep_first "$maxb" || trunc=true ;;
+      *) trunc=true ;;
+    esac
   elif [ "$tl" -gt 0 ]; then
     REPLY=$(log_range | tail -n "+$first" | tail -n "$tl" | base64 -w0)
   else
