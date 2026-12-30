@@ -435,7 +435,9 @@ func TestWaitGoesOnWhenOneHostCannotBeUsed(t *testing.T) {
 				}
 				var rep Report
 				decode(t, e.stdout, &rep)
-				if j := jobByID(t, rep, a); j.State != "queued" || j.Code != tc.code || j.Next != "gatehaul wait "+a {
+				// No next: line: waiting again before the Fix: is applied would
+				// only give the same error.
+				if j := jobByID(t, rep, a); j.State != "queued" || j.Code != tc.code || j.Next != "" {
 					t.Errorf("job of the host that cannot be used: %+v", j)
 				}
 				if j := jobByID(t, rep, b); j.State != "succeeded" || j.Patch == nil {

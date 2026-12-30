@@ -489,6 +489,8 @@ func (r *jobResult) exit() int {
 // next is the command left to run for r, with self naming gatehaul, or "".
 func (r *jobResult) next(self string) string {
 	switch {
+	case !r.done && r.err != nil:
+		return "" // the Fix: of the error comes first: wait alone would fail again
 	case !r.done:
 		return commandLine(self, "wait", r.d.ID)
 	case r.code == out.CodeHostReplaced, r.code == out.CodeHostGone:
