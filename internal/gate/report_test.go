@@ -133,9 +133,13 @@ func TestWrapDoesNotReplayCachedGoTests(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A cache of its own: the test needs a cached result to last from one
+	// command to the next, and other tests run the wrapper, which expires all of
+	// them, while this one runs.
+	cache := t.TempDir()
 	run := func(script string) (string, error) {
 		c := exec.Command("bash", "-o", "pipefail", "-c", script)
-		c.Dir, c.Env = dir, append(os.Environ(), "GOFLAGS=")
+		c.Dir, c.Env = dir, append(os.Environ(), "GOFLAGS=", "GOCACHE="+cache)
 		b, err := c.CombinedOutput()
 		return string(b), err
 	}
