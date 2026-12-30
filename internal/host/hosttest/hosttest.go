@@ -1813,7 +1813,9 @@ func scenarioSubmitting(t *testing.T, b host.Backend) {
 		return len(cancelled) > 0 || lockAwaited(filepath.Join(r.jobDir(dropped.ID), "submit.lock"))
 	})
 	release()
-	<-done
+	if err := <-done; !errors.Is(err, runner.ErrOutcomeUnknown) {
+		t.Fatalf("submit cut before the cancel: error = %v, want ErrOutcomeUnknown", err)
+	}
 	if err := <-cancelled; err != nil {
 		t.Fatalf("cancel during the submit: %v", err)
 	}
