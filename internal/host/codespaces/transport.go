@@ -129,11 +129,22 @@ func (t *transport) permanent(err error, stderr string) *out.Error {
 }
 
 // lineWith returns the first line of s that contains sub, given in lower case.
+// When that line ends on a colon, the reason is on the next one, which follows.
 func lineWith(s, sub string) string {
-	for _, l := range strings.Split(s, "\n") {
-		if strings.Contains(strings.ToLower(l), sub) {
-			return strings.TrimSpace(l)
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if !strings.Contains(strings.ToLower(l), sub) {
+			continue
 		}
+		l = strings.TrimSpace(l)
+		if strings.HasSuffix(l, ":") {
+			for _, next := range lines[i+1:] {
+				if next = strings.TrimSpace(next); next != "" {
+					return l + " " + next
+				}
+			}
+		}
+		return l
 	}
 	return ""
 }

@@ -83,6 +83,12 @@ func TestNoSSHServerIsRetriedAndKeepsItsFix(t *testing.T) {
 			t.Errorf("fix %q lacks %q", oe.Fix, want)
 		}
 	}
+	// gh may break the line before the reason, which then belongs to the message.
+	const broken = "error getting ssh server details: failed to start SSH server:\r\n\r\nPlease check if an SSH server is installed in the container.\r\nMore advice."
+	const want = "codespace cs-1: error getting ssh server details: failed to start SSH server: Please check if an SSH server is installed in the container."
+	if !errors.As(tr.execError(errors.New("exit status 1"), broken, true), &oe) || !strings.HasSuffix(oe.Message, want) {
+		t.Errorf("message = %q, want it to end with %q", oe.Message, want)
+	}
 	// Once the remote script has printed something, stderr is its own.
 	if errors.As(tr.execError(errors.New("exit status 255"), stderr, false), &oe) {
 		t.Error("the stderr of a script that ran was read as gh's")
