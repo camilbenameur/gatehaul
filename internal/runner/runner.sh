@@ -11,7 +11,8 @@
 #   GATEHAUL1 END <rc>
 #
 # Everything else it prints goes to stderr. The hidden mode "__job <id>" is the
-# detached job that submit starts (docs/SPEC.md 5.2).
+# detached job that submit starts (docs/SPEC.md 5.2), and "__gc" the cleaning
+# that it starts once a day.
 #
 # ASCII only, LF line endings. No eval: free text is only ever decoded into a
 # file or kept in a variable that is passed as one argument.
@@ -35,6 +36,9 @@ MAX_LOG_CHUNK=102400
 MAX_WAIT_S=60
 TURN_TIMEOUT_S=3600
 GRACE_S=60
+SUBMIT_WAIT_S=30
+GC_DAYS=7
+GC_EVERY_S=86400
 MAX_PROBE_JOBS=50
 PROBE_CMD_BYTES=512
 
@@ -67,8 +71,8 @@ SUB=
 RESPONDED=0
 COMMITTED=0
 SUBMIT_JD=
-TMPD=
 UNRESOLVED=0
+REMOVED=0
 RECONCILED=()
 JPIDS=()
 declare -A H=()
@@ -99,6 +103,16 @@ js() {
   printf '"%s"' "$s"
 }
 
+# end_of TEXT N: the last N characters of TEXT, or all of it when it is shorter
+# ("${TEXT: -N}" is empty then).
+end_of() {
+  if [ "${#1}" -gt "$2" ]; then
+    printf '%s' "${1: -$2}"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 # emit RC JSON: the only thing the runner writes on the original stdout.
 emit() {
   printf 'GATEHAUL1 BEGIN\n%s\nGATEHAUL1 END %s\n' "$2" "$1" >&3
@@ -119,9 +133,6 @@ die() {
 
 # shellcheck disable=SC2317,SC2329 # installed with "trap on_exit EXIT" in main
 on_exit() {
-  if [ -n "$TMPD" ]; then
-    rm -rf -- "$TMPD"
-  fi
   if [ "$COMMITTED" = 0 ] && [ -n "$SUBMIT_JD" ]; then
     rm -rf -- "$SUBMIT_JD"
   fi
@@ -368,6 +379,29 @@ relaunch_job() {
     spawn_job "$id"
   fi
   return 0
+}
+
+# submitting ID: true while a submit of ID is at work. Its connection may be cut
+# once the bundle has arrived: the job then exists a little later, and calling
+# it unknown would have the user run it a second time. The submit holds
+# submit.lock until meta.json is written; one that was killed leaves the lock
+# free, and is given up GRACE_S after it last wrote.
+submitting() {
+  local jd=$JOBS/$1
+  if [ ! -d "$jd" ] || [ -e "$jd/meta.json" ]; then
+    return 1
+  fi
+  if [ -e "$jd/submit.lock" ] && ! (exec 9<"$jd/submit.lock" && flock -n 9) 2>/dev/null; then
+    return 0
+  fi
+  [ "$(file_age "$jd")" -lt "$GRACE_S" ]
+}
+
+# job_known ID: true for a job of this host, including one that is still being
+# submitted, which reads as queued. meta.json is looked at again last: the
+# submit may have ended in between.
+job_known() {
+  [ -e "$JOBS/$1/meta.json" ] || submitting "$1" || [ -e "$JOBS/$1/meta.json" ]
 }
 
 # job_state ID: queued, running or the terminal state.
@@ -774,6 +808,9 @@ cmd_submit() {
       submit_existing "$id" "$fp"
     fi
     tries=$((tries + 1))
+    if [ "$tries" -ge 3 ] && [ ! -d "$jd" ]; then
+      die disk_full "cannot create the job directory"
+    fi
     if [ "$tries" -ge 15 ]; then
       a=$(file_age "$jd")
       b=$(file_age "$jd/bundle")
@@ -787,6 +824,12 @@ cmd_submit() {
     sleep 1
   done
   SUBMIT_JD=$jd
+  # Held until meta.json is written (see submitting). A call that tests the lock
+  # holds it for a moment, hence the wait. The pid is there to find out that the
+  # disk is full before anything else is done.
+  { exec 4>"$jd/submit.lock" && printf '%s\n' "$$" >&4; } 2>/dev/null \
+    || die disk_full "cannot write in the job directory"
+  flock -w 10 4 || die internal "cannot lock the job directory"
 
   if [ "$blen" -gt "$MAX_BUNDLE_BYTES" ]; then
     die bundle_too_large "the bundle is larger than $MAX_BUNDLE_BYTES bytes"
@@ -806,7 +849,7 @@ cmd_submit() {
       case $vout in
         *prerequisite*) die need_full "the host lacks commits the bundle builds on; send a full bundle" ;;
       esac
-      die bundle_invalid "git bundle verify failed: ${vout: -300}"
+      die bundle_invalid "git bundle verify failed: $(end_of "$vout" 300)"
     fi
     heads=$(gitw -C "$REPO" bundle list-heads "$jd/bundle" 2>/dev/null) || die bundle_invalid "cannot list the refs of the bundle"
     refname=
@@ -825,7 +868,7 @@ cmd_submit() {
     esac
     lock_refs
     fout=$(gitw -c transfer.fsckObjects=true -C "$REPO" fetch --quiet --no-tags --force "$jd/bundle" "$refname:refs/gatehaul/$key" 2>&1) \
-      || die bundle_invalid "git fetch failed: ${fout: -300}"
+      || die bundle_invalid "git fetch failed: $(end_of "$fout" 300)"
     unlock_refs
     rm -f -- "$jd/bundle"
   else
@@ -850,6 +893,7 @@ cmd_submit() {
   put "$jd/meta.json" "{\"schema\":$SCHEMA,\"id\":\"$id\",\"key\":\"$key\",\"sha\":\"$sha\",\"kind\":\"$kind\",\"prio\":$prio,\"timeout_s\":$tmo,\"fingerprint\":\"$fp\",\"host_id\":\"$HOST_ID\",\"boot_id\":\"$boot\",\"seq\":\"$seq\",\"created_epoch\":$EPOCHSECONDS}" \
     || die disk_full "cannot write the job record"
   COMMITTED=1
+  exec 4>&-
 
   ticket=$QUEUE/$prio-$seq-$id
   if ! { printf '%s\n%s\n' "$boot" "$EPOCHSECONDS" >"$jd/ticket.tmp" && mv -f -- "$jd/ticket.tmp" "$ticket"; } 2>/dev/null; then
@@ -862,6 +906,7 @@ cmd_submit() {
   spawn_job "$id"
 
   ok "{\"schema\":$SCHEMA,\"id\":\"$id\",\"status\":\"accepted\",\"state\":\"queued\"}"
+  gc_daily 2>/dev/null || true
 }
 
 # ------------------------------------------------------------------ wait
@@ -873,13 +918,14 @@ cmd_wait() {
   if [ -z "$raw" ]; then
     die bad_request "missing ids"
   fi
-  IFS=, read -ra ids <<<"$raw" || true
+  # Not a here-string: bash 5.0 writes it to a file, which a full disk refuses.
+  mapfile -t -d , ids < <(printf '%s' "$raw")
   if [ "${#ids[@]}" -gt 64 ]; then
     die bad_request "too many ids"
   fi
   for id in "${ids[@]}"; do
     [[ $id =~ $RE_ID ]] || die bad_request "invalid job id"
-    [ -e "$JOBS/$id/meta.json" ] || die unknown_job "no such job: $id"
+    job_known "$id" || die unknown_job "no such job: $id"
   done
   get_uint timeout_s 0 100000
   limit=$REPLY
@@ -926,14 +972,100 @@ cmd_wait() {
 
 # ------------------------------------------------------------------ log
 
+# The part of the log that a call reads: LOG_LEN bytes of LOG_FILE after the
+# first LOG_START. A log only grows, so every read of it gives the same bytes,
+# and nothing is copied to the disk, which may be full.
+LOG_FILE=
+LOG_START=0
+LOG_LEN=0
+LOG_PAT=
+
+# Whoever has read enough closes the pipe early: that is not an error.
+log_range() {
+  if [ "$LOG_LEN" -gt 0 ]; then
+    tail -c "+$((LOG_START + 1))" -- "$LOG_FILE" | head -c "$LOG_LEN" || true
+  fi
+}
+
+# log_matches GREP_OPTIONS: the lines of that part that match LOG_PAT (base64).
+# Returns the status of grep, or that of a pipe closed early.
+log_matches() {
+  log_range | grep -a -E "$@" -f <(printf '%s' "$LOG_PAT" | base64 -d)
+}
+
+# grep_first MAX: the first matches that fit in MAX bytes, base64 in REPLY.
+# Returns 1 when some are left out, with CURSOR where the next one starts.
+grep_first() {
+  local n
+  n=$(log_matches | head -c "$(($1 + 1))" | wc -c) || true
+  if [ "$n" -le "$1" ]; then
+    REPLY=$(log_matches | base64 -w0) || true
+    return 0
+  fi
+  n=$(log_matches | head -c "$1" | wc -l) || true
+  CURSOR=$(log_matches -b -m "$((n + 1))" | tail -n 1 | head -c 20 | cut -d: -f1) || true
+  CURSOR=$((LOG_START + CURSOR))
+  if [ "$n" -gt 0 ]; then
+    REPLY=$(log_matches -m "$n" | base64 -w0) || true
+  else
+    # One line longer than an answer: its first bytes now, the rest next time
+    # (see grep_rest).
+    REPLY=$(log_matches -m 1 | head -c "$1" | base64 -w0) || true
+    CURSOR=$((CURSOR + $1))
+  fi
+  return 1
+}
+
+# grep_rest MAX: when what is read starts inside a line that matches, the rest of
+# that line, up to MAX bytes, base64 in REPLY, with CURSOR after it: the pattern
+# is for the whole line, not for what is left of it. LOG_START and LOG_LEN move
+# past what was taken. Returns 1 when the read does not start inside such a line,
+# 2 when some of the line is left.
+grep_rest() {
+  local before n rc=0
+  if [ "$LOG_START" -eq 0 ] || [ "$LOG_LEN" -eq 0 ] \
+    || [ "$(tail -c "+$LOG_START" -- "$LOG_FILE" | head -c 1 | od -An -tx1 | tr -d ' \n')" = 0a ]; then
+    return 1
+  fi
+  before=$(head -c "$LOG_START" -- "$LOG_FILE" | tail -n 1 | wc -c)
+  grep -a -E -q -f <(printf '%s' "$LOG_PAT" | base64 -d) \
+    < <(tail -c "+$((LOG_START - before + 1))" -- "$LOG_FILE" | head -n 1) || return 1
+  n=$(log_range | head -n 1 | wc -c) || true
+  if [ "$n" -gt "$1" ]; then
+    n=$1
+    rc=2
+  fi
+  REPLY=$(log_range | head -c "$n" | base64 -w0) || true
+  CURSOR=$((LOG_START + n))
+  LOG_LEN=$((LOG_LEN - n))
+  LOG_START=$CURSOR
+  return "$rc"
+}
+
+# grep_last LINES MAX: the last LINES matches, less the first ones when they do
+# not all fit in MAX bytes, base64 in REPLY.
+grep_last() {
+  local n
+  n=$(log_matches | tail -n "$1" | tail -c "$(($2 + 1))" | wc -c) || true
+  if [ "$n" -le "$2" ]; then
+    REPLY=$(log_matches | tail -n "$1" | base64 -w0) || true
+    return 0
+  fi
+  REPLY=$(log_matches | tail -n "$1" | tail -c "$(($2 + 1))" | tail -n +2 | base64 -w0) || true
+  if [ -z "$REPLY" ]; then
+    # The last match alone is longer than an answer: its end.
+    REPLY=$(log_matches | tail -n 1 | tail -c "$2" | base64 -w0) || true
+  fi
+}
+
 cmd_log() {
-  local id jd since maxb tl pat terminal=0 state size start end len rawlen
-  local keep partial lastb trunc=false cursor rc=0 raw out data
+  local id jd since maxb tl terminal=0 state size end lastb partial trunc=false rc=0 first=1
+  local CURSOR
   init_root
   req_match id "$RE_ID"
   id=${H[id]}
   jd=$JOBS/$id
-  [ -e "$jd/meta.json" ] || die unknown_job "no such job: $id"
+  job_known "$id" || die unknown_job "no such job: $id"
   get_uint since 0 9999999999
   since=$REPLY
   get_uint max_bytes "$MAX_LOG_CHUNK" 9999999999
@@ -943,15 +1075,15 @@ cmd_log() {
   fi
   get_uint tail_lines 0 100000
   tl=$REPLY
-  pat=${H[grep_b64]:-}
-  [[ $pat =~ $RE_B64 ]] || die bad_request "grep_b64 is not base64"
-
-  TMPD=$(mktemp -d -p "$ROOT" tmp.XXXXXX)
-  raw=$TMPD/raw
-  out=$TMPD/out
-  : >"$TMPD/pat"
-  if [ -n "$pat" ]; then
-    printf '%s' "$pat" | base64 -d >"$TMPD/pat" 2>/dev/null || die bad_request "grep_b64 is not valid base64"
+  LOG_PAT=${H[grep_b64]:-}
+  [[ $LOG_PAT =~ $RE_B64 ]] || die bad_request "grep_b64 is not base64"
+  if [ -n "$LOG_PAT" ]; then
+    printf '%s' "$LOG_PAT" | base64 -d >/dev/null 2>&1 || die bad_request "grep_b64 is not valid base64"
+    # Nothing is read yet (LOG_LEN is 0): this only checks the pattern.
+    log_matches >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -gt 1 ]; then
+      die bad_request "invalid grep pattern"
+    fi
   fi
 
   reconcile_job "$id"
@@ -960,78 +1092,65 @@ cmd_log() {
   fi
   state=$(job_state "$id")
   size=$(log_size "$jd")
+  LOG_FILE=$jd/log
 
-  if [ "$tl" -gt 0 ]; then
-    # The end of the log: the last tail_lines lines of what is left to read.
-    end=$size
-    start=$((size - maxb))
-    if [ "$start" -lt "$since" ]; then
-      start=$since
-    fi
-    if [ "$start" -gt "$end" ]; then
-      start=$end
-    fi
-    # "truncated" stays false: the cursor of a tail is the end of the log, so
-    # there is nothing to continue from (asking for the rest returns nothing).
-  else
-    start=$since
-    if [ "$start" -gt "$size" ]; then
-      start=$size
-    fi
-    end=$((start + maxb))
-    if [ "$end" -gt "$size" ]; then
-      end=$size
+  # What is read: one chunk, the first after "since" or the last of the log. A
+  # pattern is searched from "since" to the end: max_bytes then only counts the
+  # lines that match.
+  LOG_START=$since
+  if [ "$LOG_START" -gt "$size" ]; then
+    LOG_START=$size
+  fi
+  end=$size
+  if [ -z "$LOG_PAT" ] && [ $((size - LOG_START)) -gt "$maxb" ]; then
+    if [ "$tl" -gt 0 ]; then
+      LOG_START=$((size - maxb))
+      first=2 # its first line is probably cut
+    else
+      end=$((LOG_START + maxb))
+      trunc=true
     fi
   fi
-  len=$((end - start))
-
-  : >"$raw"
-  if [ "$len" -gt 0 ]; then
-    tail -c "+$((start + 1))" -- "$jd/log" | head -c "$len" >"$raw" || true
-  fi
-  rawlen=$(stat -c %s -- "$raw")
-  if [ "$tl" -eq 0 ] && [ $((start + rawlen)) -lt "$size" ]; then
-    trunc=true
-  fi
+  LOG_LEN=$((end - LOG_START))
 
   # Cut at the last newline, unless the job is over and this is the end.
-  keep=$rawlen
-  if [ "$rawlen" -gt 0 ]; then
-    lastb=$(tail -c 1 -- "$raw" | od -An -tx1 | tr -d ' \n')
-    if [ "$lastb" != 0a ] && ! { [ "$terminal" = 1 ] && [ $((start + rawlen)) -ge "$size" ]; }; then
-      partial=$(tail -n 1 -- "$raw" | wc -c)
-      if [ "$partial" -lt "$rawlen" ]; then
-        keep=$((rawlen - partial))
-      elif [ "$rawlen" -lt "$maxb" ]; then
-        keep=0
+  if [ "$LOG_LEN" -gt 0 ] && ! { [ "$terminal" = 1 ] && [ "$end" -ge "$size" ]; }; then
+    lastb=$(log_range | tail -c 1 | od -An -tx1 | tr -d ' \n')
+    if [ "$lastb" != 0a ]; then
+      partial=$(log_range | tail -n 1 | wc -c)
+      if [ "$partial" -lt "$LOG_LEN" ]; then
+        LOG_LEN=$((LOG_LEN - partial))
+      elif [ -n "$LOG_PAT" ] || [ "$LOG_LEN" -lt "$maxb" ]; then
+        LOG_LEN=0
       fi
     fi
   fi
-  if [ "$keep" -lt "$rawlen" ]; then
-    truncate -s "$keep" -- "$raw"
-  fi
-  cursor=$((start + keep))
+  CURSOR=$((LOG_START + LOG_LEN))
 
-  # The first line is probably cut when the end of the log was asked for.
-  if [ "$tl" -gt 0 ] && [ "$start" -gt "$since" ] && [ "$start" -gt 0 ]; then
-    tail -n +2 -- "$raw" >"$TMPD/raw2" || true
-    mv -f -- "$TMPD/raw2" "$raw"
-  fi
-
-  if [ -s "$TMPD/pat" ]; then
-    LC_ALL=C grep -a -E -f "$TMPD/pat" -- "$raw" >"$out" || rc=$?
-    if [ "$rc" -gt 1 ]; then
-      die bad_request "invalid grep pattern"
-    fi
+  # "truncated" stays false for a tail: its cursor is the end of the log, so
+  # there is nothing to continue from (asking for the rest returns nothing).
+  if [ -n "$LOG_PAT" ] && [ "$tl" -gt 0 ]; then
+    grep_last "$tl" "$maxb"
+  elif [ -n "$LOG_PAT" ]; then
+    rc=0
+    grep_rest "$maxb" || rc=$?
+    case $rc in
+      0)
+        if log_matches -q; then
+          trunc=true
+        else
+          CURSOR=$((LOG_START + LOG_LEN))
+        fi
+        ;;
+      1) grep_first "$maxb" || trunc=true ;;
+      *) trunc=true ;;
+    esac
+  elif [ "$tl" -gt 0 ]; then
+    REPLY=$(log_range | tail -n "+$first" | tail -n "$tl" | base64 -w0)
   else
-    cp -- "$raw" "$out"
+    REPLY=$(log_range | base64 -w0)
   fi
-  if [ "$tl" -gt 0 ]; then
-    tail -n "$tl" -- "$out" >"$TMPD/out2" || true
-    mv -f -- "$TMPD/out2" "$out"
-  fi
-  data=$(base64 -w0 <"$out")
-  ok "{\"schema\":$SCHEMA,\"id\":\"$id\",\"state\":\"$state\",\"data_b64\":\"$data\",\"cursor\":$cursor,\"size\":$size,\"truncated\":$trunc}"
+  ok "{\"schema\":$SCHEMA,\"id\":\"$id\",\"state\":\"$state\",\"data_b64\":\"$REPLY\",\"cursor\":$CURSOR,\"size\":$size,\"truncated\":$trunc}"
 }
 
 # ------------------------------------------------------------------ patch
@@ -1082,7 +1201,16 @@ cmd_cancel() {
   req_match id "$RE_ID"
   id=${H[id]}
   jd=$JOBS/$id
-  [ -e "$jd/meta.json" ] || die unknown_job "no such job: $id"
+  if submitting "$id"; then
+    # Nothing can be stopped yet: let the submit end first.
+    (exec 9<"$jd/submit.lock" && flock -w "$SUBMIT_WAIT_S" 9) 2>/dev/null || true
+  fi
+  job_known "$id" || die unknown_job "no such job: $id"
+  if [ ! -e "$jd/meta.json" ]; then
+    # Still being submitted: the job is queued, and the user cancels again.
+    ok "$(status_json "$id" 0)"
+    return 0
+  fi
   reconcile_job "$id"
   if [ ! -e "$jd/exit.json" ]; then
     # The same lock arbitrates with the job's own transition to started.
@@ -1091,7 +1219,8 @@ cmd_cancel() {
     if [ -e "$jd/exit.json" ]; then
       :
     elif [ ! -e "$jd/started" ]; then
-      write_exit "$id" cancelled user queue "cancelled before it started" null || true
+      # The flag is for a disk so full that only an empty file can be created.
+      write_exit "$id" cancelled user queue "cancelled before it started" null || : >"$jd/cancel" || true
       rm -f -- "$QUEUE"/*-"$id"
     else
       : >"$jd/cancel"
@@ -1115,6 +1244,7 @@ cmd_cancel() {
       if [ ! -e "$jd/exit.json" ] && wait_job_gone "$id" 60; then
         write_exit "$id" cancelled user command "cancelled by the user" null || true
         rm -f -- "$QUEUE"/*-"$id"
+        [ -e "$jd/exit.json" ] || die disk_full "job $id is stopped, but this cannot be recorded"
       fi
     fi
   fi
@@ -1123,11 +1253,12 @@ cmd_cancel() {
 
 # ------------------------------------------------------------------ gc
 
-cmd_gc() {
-  local days removed=0 f d id
-  init_root
-  get_uint days 7 3650
-  days=$REPLY
+# collect DAYS: removes the jobs that finished more than DAYS days ago (their
+# number goes to REMOVED), what submits that died left a day ago or more, and the
+# worktrees that were set aside.
+collect() {
+  local f d id
+  REMOVED=0
   while IFS= read -r f; do
     d=${f%/exit.json}
     id=${d##*/}
@@ -1135,13 +1266,43 @@ cmd_gc() {
     rm -rf -- "$d"
     if [ -d "$REPO" ]; then
       gitw -C "$REPO" update-ref -d "refs/gatehaul-jobs/$id" >/dev/null 2>&1 || true
+      gitw -C "$REPO" update-ref -d "refs/gatehaul-trees/$id" >/dev/null 2>&1 || true
     fi
-    removed=$((removed + 1))
-  done < <(find "$JOBS" -mindepth 2 -maxdepth 2 -name exit.json -mmin "+$((days * 1440))" 2>/dev/null || true)
+    REMOVED=$((REMOVED + 1))
+  done < <(find "$JOBS" -mindepth 2 -maxdepth 2 -name exit.json -mmin "+$(($1 * 1440))" 2>/dev/null || true)
+  while IFS= read -r d; do
+    id=${d##*/}
+    [[ $id =~ $RE_ID ]] || continue
+    if ! job_known "$id"; then
+      rm -rf -- "$d"
+    fi
+  done < <(find "$JOBS" -mindepth 1 -maxdepth 1 -type d -mmin +1440 2>/dev/null || true)
   find "$ROOT" -maxdepth 1 -name 'tmp.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
   find "$WTS" -maxdepth 1 -name '.trash-*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
   gitw -C "$REPO" gc --quiet >/dev/null 2>&1 || true
-  ok "{\"schema\":$SCHEMA,\"removed\":$removed}"
+}
+
+cmd_gc() {
+  init_root
+  get_uint days "$GC_DAYS" 3650
+  collect "$REPLY"
+  ok "{\"schema\":$SCHEMA,\"removed\":$REMOVED}"
+}
+
+# gc_daily: starts "__gc", detached like a job, when the last one is a day old.
+# The first submit of a host only starts the count: there is nothing to remove.
+gc_daily() {
+  local stamp=$ROOT/gc.stamp due=1
+  if [ ! -e "$stamp" ]; then
+    due=0
+  elif [ "$(file_age "$stamp")" -lt "$GC_EVERY_S" ]; then
+    return 0
+  fi
+  : >"$stamp" || return 0
+  if [ "$due" = 1 ]; then
+    GATEHAUL_ROOT=$ROOT setsid nice -n 19 bash -- "$SELF" __gc </dev/null >/dev/null 2>&1 3>&- &
+    disown 2>/dev/null || true
+  fi
 }
 
 # ------------------------------------------------------------------ the job
@@ -1159,6 +1320,9 @@ PREP_ERR=
 LOG_TRUNC=false
 TREE_DIRTY=false
 PATCH_FIELD=
+BASE_TREE=
+BASE_SUM=
+WT_GITDIR=
 
 # Runs in the job's own shell; "$2" is where the session id is recorded.
 # shellcheck disable=SC2016 # expanded by the child shell, on purpose
@@ -1175,7 +1339,9 @@ job_exit() {
   fi
   if [ -d "$REPO" ]; then
     gitw -C "$REPO" update-ref -d "refs/gatehaul-jobs/$JID" >/dev/null 2>&1 || true
+    gitw -C "$REPO" update-ref -d "refs/gatehaul-trees/$JID" >/dev/null 2>&1 || true
   fi
+  rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock"
 }
 
 # finish_early STATE KIND STAGE REASON: the job ends before its command ran.
@@ -1222,7 +1388,15 @@ wait_turn() {
   done
 }
 
+# reset_worktree: returns 1 when the worktree has to be made again.
 reset_worktree() {
+  local flagged
+  # git never looks at a file that a command marked skip-worktree or
+  # assume-unchanged: neither the reset nor the checkout would restore it.
+  flagged=$(gitw -C "$WT" ls-files -v 2>/dev/null | grep -m1 '^[a-zS] ') || true
+  if [ -n "$flagged" ]; then
+    return 1
+  fi
   gitw -C "$WT" reset --hard --quiet >/dev/null 2>&1 || return 1
   gitw -C "$WT" clean -ffdx --quiet "${CLEAN_EXCLUDES[@]}" >/dev/null 2>&1 || return 1
 }
@@ -1256,7 +1430,7 @@ prepare_worktree() {
     umask 077
     return 0
   fi
-  PREP_ERR=${out: -200}
+  PREP_ERR=$(end_of "$out" 200)
   umask 077
   return 1
 }
@@ -1289,11 +1463,11 @@ record_untracked() {
   } >"$JD/pre-ignored"
 }
 
-# patch_git ARGS: one git call of the patch computation. Nothing the command
-# left in the worktree's own git metadata (HEAD, index, config of the linked
-# worktree, a "core.worktree") is read: the repository is repo.git itself, the
-# work tree is $WT, and the index is a private file. The call gets what is left
-# of PATCH_DEADLINE. Runs in the subshell of compute_patch.
+# patch_git ARGS: one git call that looks at the work tree for the runner. What
+# the command left in the worktree's own git metadata (HEAD, index, config of the
+# linked worktree, a "core.worktree") is not read: the repository is repo.git
+# itself, the work tree is $WT, and the index is a private file. The call gets
+# what is left of PATCH_DEADLINE.
 patch_git() {
   local left=$((PATCH_DEADLINE - EPOCHSECONDS)) rc=0
   if [ "$left" -le 0 ]; then
@@ -1303,31 +1477,121 @@ patch_git() {
   GIT_INDEX_FILE=$JD/patch.idx gitw -C "$WT" --git-dir="$REPO" --work-tree="$WT" \
     -c core.fsmonitor=false -c core.autocrlf=false -c core.fileMode=true -c core.symlinks=true \
     -c core.splitIndex=false -c core.untrackedCache=false -c core.sparseCheckout=false \
+    -c core.trustctime=true -c core.checkStat=default -c core.ignoreStat=false -c core.safecrlf=false \
     -c diff.ignoreSubmodules=none -c diff.submodule=short -c color.ui=never "$@" || rc=$?
   GITW_WRAP=()
   return "$rc"
 }
 
+# record_tree: puts what the tracked files hold before the command in the private
+# index. That is not always what $JSHA holds: a file stored with CRLF although
+# .gitattributes asks for LF differs from its commit as soon as it is checked
+# out, which is not the work of the command. When git cannot read them all (a
+# file it cannot convert, a tree too big for PATCH_TIMEOUT_S), the index stays at
+# $JSHA. A submodule is recorded at the commit that $JSHA asks for: its directory
+# may still be where an earlier job left it, until the command updates it. The
+# command can reach the files of the job, so the tree and the checksum of the
+# index stay in this shell.
+record_tree() {
+  rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock"
+  PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
+  patch_git read-tree "$JSHA" || return 1
+  if ! patch_git add -u; then
+    rm -f -- "$JD/patch.idx.lock"
+    PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
+  fi
+  patch_git ls-tree -r -z "$JSHA" | { grep -z '^160000 ' || true; } | patch_git update-index -z --index-info || return 1
+  BASE_TREE=$(patch_git write-tree) || return 1
+  BASE_SUM=$(sha256sum <"$JD/patch.idx") || return 1
+  # A file that is not normalised has a blob that only this tree references: a
+  # command that prunes the repository must not take it away.
+  if [ "$BASE_TREE" != "$(patch_git rev-parse --verify --quiet "$JSHA^{tree}")" ]; then
+    gitw -C "$REPO" update-ref "refs/gatehaul-trees/$JID" "$BASE_TREE" || return 1
+  fi
+}
+
+# restore_index: the command may have flagged files in the private index, which
+# would hide its changes. An index that is not the one record_tree left is built
+# again from the tree it recorded.
+restore_index() {
+  local f=$JD/patch.idx
+  if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha256sum <"$f")" = "$BASE_SUM" ]; then
+    return 0
+  fi
+  rm -f -- "$f" "$f.lock"
+  patch_git read-tree "$BASE_TREE" >/dev/null 2>&1
+}
+
+# tree_changed: true if a tracked file is no longer what record_tree saw,
+# whatever the command did to the worktree's own index or HEAD. A comparison that
+# fails counts as a change.
+tree_changed() {
+  PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
+  restore_index || return 0
+  patch_git update-index -q --refresh >/dev/null 2>&1 || true
+  # No --ignore-submodules: it would override "submodule.<name>.ignore".
+  ! patch_git diff-files --quiet >/dev/null 2>&1
+}
+
+# raw_sums: "hash  name" of the bytes of each file of patch.before that is there,
+# NUL ended and sorted.
+raw_sums() {
+  (cd -- "$WT" && xargs -0 -r sha256sum -z -- <"$JD/patch.before" 2>/dev/null) | sort -z || true
+}
+
+# record_unnormalised: the files that already differ from $JSHA before the command
+# (see record_tree), and their bytes. What git compares is their normalised
+# content, which does not show a command that only converts their line endings.
+record_unnormalised() {
+  PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
+  WT_GITDIR=$(gitw -C "$WT" rev-parse --absolute-git-dir) || return 1
+  patch_git diff-tree -r -z --name-only --no-renames "$JSHA" "$BASE_TREE" | sort -z >"$JD/patch.before" || return 1
+  raw_sums >"$JD/patch.raw"
+}
+
+# drop_unnormalised: a file that already differed from $JSHA goes back to what
+# $JSHA holds in the private index when the command left it alone, so that it is
+# not part of its patch. Left alone: same content for git, same bytes, and not
+# staged or committed ("git add --renormalize" converts no byte). The index of
+# the worktree is only read to keep files in the patch; if git cannot read it,
+# they are all kept.
+drop_unnormalised() {
+  patch_git diff --cached -z --name-only --no-renames --ignore-submodules=none "$BASE_TREE" -- >"$JD/patch.changed" || return $?
+  raw_sums >"$JD/patch.raw.after"
+  # A line of sha256sum is 64 digits, two spaces and the name.
+  comm -z -23 "$JD/patch.raw" "$JD/patch.raw.after" | cut -z -c67- >>"$JD/patch.changed" || return $?
+  GITW_WRAP=(timeout --kill-after=5s "$PATCH_TIMEOUT_S")
+  gitw --git-dir="$WT_GITDIR" diff-index --cached -z --name-only --no-renames "$JSHA" -- >>"$JD/patch.changed" || return 0
+  GITW_WRAP=()
+  sort -z -u -o "$JD/patch.changed" "$JD/patch.changed" || return $?
+  comm -z -23 "$JD/patch.before" "$JD/patch.changed" >"$JD/patch.same" || return $?
+  if [ -s "$JD/patch.same" ]; then
+    patch_git --literal-pathspecs reset -q --pathspec-from-file="$JD/patch.same" --pathspec-file-nul "$JSHA" || return $?
+  fi
+}
+
 # compute_patch: the patch of the command against the verified commit $JSHA, in
 # $JD/patch.tmp, run in a subshell. HEAD and the index of the worktree are not
 # trusted (the command may have committed, reset or edited the index): the
-# private index starts from $JSHA and gets the whole work tree. Bounded in time
+# private index of record_tree gets the whole work tree. Bounded in time
 # (PATCH_TIMEOUT_S) and in size (ulimit -f, so that git cannot fill the disk).
 # git's stderr goes to patch.err. Returns git's status; 124 or 137 is the
 # timeout, 153 is SIGXFSZ (the size limit).
 compute_patch() {
   local idx blocks
   ulimit -c 0 2>/dev/null || true
-  rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock" "$JD/patch.tmp"
+  rm -f -- "$JD/patch.idx.lock" "$JD/patch.tmp"
   : >"$JD/patch.err"
   PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
-  patch_git read-tree "$JSHA" 2>>"$JD/patch.err" || return $?
   idx=$(stat -c %s -- "$JD/patch.idx") || return 1
   # ulimit -f counts 1024-byte blocks and applies to every file git writes: the
   # index (as big as the tree), loose objects and the patch itself.
   blocks=$(((2 * idx + 4 * MAX_PATCH_BYTES) / 1024 + 1))
   ulimit -f "$blocks" 2>/dev/null || true
   patch_git -c core.excludesFile="$JD/pre-ignored" add -A --pathspec-from-file="$JD/patch.spec" --pathspec-file-nul 2>>"$JD/patch.err" || return $?
+  if [ "$BASE_TREE" != "$(patch_git rev-parse --verify --quiet "$JSHA^{tree}")" ]; then
+    drop_unnormalised 2>>"$JD/patch.err" || return $?
+  fi
   patch_git diff --cached --binary --full-index --no-ext-diff --no-textconv --no-renames \
     --no-color --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ "$JSHA" -- \
     >"$JD/patch.tmp" 2>>"$JD/patch.err" || return $?
@@ -1414,6 +1678,13 @@ job_main() {
   # What the worktree already holds (kept caches) is not part of a gen patch.
   if [ "$JKIND" = gen ] && ! record_untracked; then
     finish_early infra_failed infra worktree "cannot list the untracked files of the worktree"
+  fi
+
+  if ! record_tree 2>"$JD/patch.err"; then
+    finish_early infra_failed infra worktree "cannot record the state of the worktree: $(patch_err_tail)"
+  fi
+  if [ "$JKIND" = gen ] && ! record_unnormalised 2>"$JD/patch.err"; then
+    finish_early infra_failed infra worktree "cannot list the files that are not normalised: $(patch_err_tail)"
   fi
 
   # 5. started, then the command.
@@ -1520,8 +1791,7 @@ job_main() {
 
   # 7. gen: the patch, then a clean worktree.
   TREE_DIRTY=false
-  ts=$(gitw -C "$WT" status --porcelain --untracked-files=no 2>/dev/null) || ts=
-  if [ -n "$ts" ]; then
+  if tree_changed; then
     TREE_DIRTY=true
   fi
   PATCH_FIELD=
@@ -1532,7 +1802,6 @@ job_main() {
     if [ -f "$JD/patch.tmp" ]; then
       pbytes=$(stat -c %s -- "$JD/patch.tmp") || pbytes=0
     fi
-    rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock"
     perr=$(patch_err_tail)
     if [ "$prc" -eq 0 ] && [ "$pbytes" -le "$MAX_PATCH_BYTES" ]; then
       mv -f -- "$JD/patch.tmp" "$JD/patch"
@@ -1588,6 +1857,12 @@ main() {
   if [ "${1:-}" = "__job" ]; then
     job_main "${2:-}"
     # shellcheck disable=SC2317 # job_main always exits; this line is a guard
+    exit 0
+  fi
+  if [ "${1:-}" = "__gc" ]; then
+    [ -n "$ROOT" ] || exit 2
+    umask 077
+    collect "$GC_DAYS"
     exit 0
   fi
   exec 3>&1 1>&2

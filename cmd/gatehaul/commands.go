@@ -88,10 +88,17 @@ func newController(ctx context.Context, c common, stdout, stderr io.Writer) (*ct
 	}
 	b := codespaces.New(r, repo)
 	b.GHHost = ghHost
+	named := detect.DetectSelf(detect.Invocation{})
+	self := ctl.Self{Prefix: named.Prefix, Dir: *c.dir, Repo: *c.repo}
+	if named.Source == detect.SelfFromEnv {
+		// A wrapper has its own way of taking arguments, and may set these
+		// options itself: nothing is added to what $GATEHAUL_NEXT says.
+		self = ctl.Self{Prefix: named.Prefix}
+	}
 	return ctl.New(ctl.Config{
 		Runner: r, Clock: clock.Real{}, Backend: b, Cache: job.NewCache(cacheDir),
 		Stdout: stdout, Stderr: stderr, Stdin: os.Stdin, IsTerminal: stdinIsTerminal,
-		Dir: *c.dir, Repo: repo, Self: detect.DetectSelf(detect.Invocation{}).Prefix,
+		Dir: *c.dir, Repo: repo, Self: self,
 	}), 0
 }
 
@@ -107,7 +114,7 @@ func cmdRun(ctx context.Context, name string, args []string, stdout, stderr io.W
 	var allowSensitive *bool
 	synopsis := "gatehaul run [<ref>] [--host N] [--prio P] [--timeout D] [--block D] [--cd DIR] [--json] -- <cmd>"
 	if name == "gen" {
-		allowSensitive = fs.Bool("allow-sensitive", false, "apply a patch that touches sensitive paths (gatehaul.toml, workflows, hooks)")
+		allowSensitive = fs.Bool("allow-sensitive", false, "apply a patch that touches refused paths (gatehaul.toml, .github/workflows and .github/actions, git hooks and their configuration, .claude, .codex)")
 		synopsis = "gatehaul gen [<ref>] [--host N] [--prio P] [--timeout D] [--block D] [--cd DIR] [--allow-sensitive] [--json] -- <cmd>"
 	}
 	before, after, found := splitDash(args)
@@ -176,7 +183,7 @@ func cmdGate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func cmdApply(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs, c := newFlags("apply", stderr)
-	allowSensitive := fs.Bool("allow-sensitive", false, "apply a patch that touches sensitive paths (gatehaul.toml, workflows, hooks)")
+	allowSensitive := fs.Bool("allow-sensitive", false, "apply a patch that touches refused paths (gatehaul.toml, .github/workflows and .github/actions, git hooks and their configuration, .claude, .codex)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return flagExit(err)
@@ -287,6 +294,7 @@ func cmdUp(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs, c := newFlags("up", stderr)
 	n := fs.Int("n", 1, "how many gatehaul-<i> codespaces should exist")
 	machine := fs.String("machine", "", "codespace machine type (default: the smallest allowed)")
+	devcontainer := fs.String("devcontainer-path", "", "devcontainer.json to use, when the repository has several or one outside the default path")
 	max := fs.Int("max", ctl.DefaultMaxHosts, "never go above this many gatehaul-* codespaces")
 	yes := fs.Bool("yes", false, "do not ask for confirmation")
 	dry := fs.Bool("dry-run", false, "print the plan and create nothing")
@@ -294,7 +302,7 @@ func cmdUp(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return flagExit(err)
 	}
-	const synopsis = "gatehaul up [-n 1] [--machine M] [--max 2] [--yes] [--dry-run] [--json]"
+	const synopsis = "gatehaul up [-n 1] [--machine M] [--devcontainer-path P] [--max 2] [--yes] [--dry-run] [--json]"
 	if len(pos) > 0 {
 		return usageFail(stderr, *c.json, "unexpected argument "+pos[0], synopsis)
 	}
@@ -305,7 +313,7 @@ func cmdUp(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if ctrl == nil {
 		return code
 	}
-	return ctrl.Up(ctx, ctl.UpOptions{N: *n, Machine: *machine, Max: *max, Yes: *yes, DryRun: *dry, JSON: *c.json})
+	return ctrl.Up(ctx, ctl.UpOptions{N: *n, Machine: *machine, DevcontainerPath: *devcontainer, Max: *max, Yes: *yes, DryRun: *dry, JSON: *c.json})
 }
 
 func cmdDown(ctx context.Context, args []string, stdout, stderr io.Writer) int {

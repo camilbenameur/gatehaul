@@ -132,9 +132,12 @@ func TestRerunIsTheTypedCommand(t *testing.T) {
 	}{
 		{job.Dispatch{Kind: runner.KindRun, Cmd: "go test ./..."}, "gatehaul run -- 'go test ./...'"},
 		{job.Dispatch{Kind: runner.KindGen, Cmd: "gofmt -w .", Dir: "src/back-end/src"}, "gatehaul gen --cd src/back-end/src -- 'gofmt -w .'"},
+		{job.Dispatch{Kind: runner.KindRun, Cmd: "make", Ref: "refs/heads/it's", Asked: "it's", TimeoutS: 5400}, `gatehaul run 'it'\''s' --timeout 1h30m0s -- make`},
+		{job.Dispatch{Kind: runner.KindRun, Cmd: "make", Ref: "refs/heads/feature", Asked: "feature", TimeoutS: int64(DefaultTimeout.Seconds()), Dir: "api",
+			Gate: &job.GateSpec{Parser: "auto"}}, "gatehaul gate feature --cd api --parser auto -- make"},
 	}
 	for _, c := range cases {
-		if got := rerun("gatehaul", c.d); got != c.want {
+		if got := rerun(Self{Prefix: "gatehaul"}, c.d); got != c.want {
 			t.Errorf("rerun(%+v) = %q, want %q", c.d, got, c.want)
 		}
 	}
@@ -194,7 +197,7 @@ func TestRunCdRefusedBeforeAnythingIsSent(t *testing.T) {
 func TestWriteJobTextDiagnosticLine(t *testing.T) {
 	render := func(r *jobResult) string {
 		var b strings.Builder
-		writeJobText(&b, r, "gatehaul")
+		writeJobText(&b, r, Self{Prefix: "gatehaul"})
 		return b.String()
 	}
 	d := job.Dispatch{ID: "1-X", Kind: runner.KindRun}

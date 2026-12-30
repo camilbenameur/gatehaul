@@ -37,6 +37,11 @@ type Dispatch struct {
 	Fingerprint string `json:"fingerprint"`
 	SubmittedAt string `json:"submitted_at"`
 
+	// Asked is the ref as it was typed ("" for HEAD) and TimeoutS the --timeout
+	// in seconds: with Cmd and Dir, what it takes to run the job again.
+	Asked    string `json:"asked,omitempty"`
+	TimeoutS int64  `json:"timeout_s,omitempty"`
+
 	// Top is the top level of the work tree the job was dispatched from (a gen
 	// job only): its patch is applied there and nowhere else.
 	Top string `json:"top,omitempty"`
@@ -130,14 +135,29 @@ func (c *Cache) LoadDispatch(id string) (Dispatch, error) {
 	return d, err
 }
 
+// Stages of the lost statuses that the controller deduces from its list of
+// codespaces: the job's host has another codespace now, or none.
+const (
+	StageHostReplaced = "host"
+	StageHostGone     = "host_gone"
+)
+
+// LostByList reports whether s is a lost deduced from a list of codespaces
+// alone, without a word from the host. Such a list proves little (that of
+// another account is empty), so the host may still say otherwise.
+func LostByList(s runner.JobStatus) bool {
+	return s.State == string(Lost) && (s.Stage == StageHostGone || s.Stage == StageHostReplaced && s.HostID == "")
+}
+
 // SaveStatus records the last status seen for s.ID. A terminal status is never
 // replaced by a non-terminal one: a late answer from a slow wait must not
-// bring a finished job back to life.
+// bring a finished job back to life. A lost deduced from a list is the
+// exception: it gives way to what the host says.
 func (c *Cache) SaveStatus(s runner.JobStatus) error {
 	if !runner.IDPattern.MatchString(s.ID) {
 		return fmt.Errorf("invalid job id %q", s.ID)
 	}
-	if old, ok, err := c.LoadStatus(s.ID); err == nil && ok && isTerminal(old.State) && !isTerminal(s.State) {
+	if old, ok, err := c.LoadStatus(s.ID); err == nil && ok && isTerminal(old.State) && !isTerminal(s.State) && !LostByList(old) {
 		return nil
 	}
 	s.Schema = CacheSchema
@@ -245,18 +265,31 @@ func (c *Cache) Resolve(prefix string) (Dispatch, error) {
 }
 
 // FindActive returns the unique job of repo at sha that is not known to be
-// finished (no saved status counts as not finished). Several are an
-// *AmbiguousError; none is ErrNotFound.
+// finished (no saved status counts as not finished). When there is none, a job
+// lost by a list of codespaces that no later job ended after stands in: it may
+// still be running. Several are an *AmbiguousError; none is ErrNotFound.
 func (c *Cache) FindActive(repo, sha string) (Dispatch, error) {
 	all, err := c.List()
 	if err != nil {
 		return Dispatch{}, err
 	}
-	var hits []Dispatch
+	var hits, byList []Dispatch
 	for _, d := range all {
-		if d.Repo == repo && d.SHA == sha && !c.IsTerminal(d.ID) {
-			hits = append(hits, d)
+		if d.Repo != repo || d.SHA != sha {
+			continue
 		}
+		s, ok, err := c.LoadStatus(d.ID)
+		switch {
+		case err != nil || !ok || !isTerminal(s.State):
+			hits = append(hits, d)
+		case LostByList(s):
+			byList = append(byList, d)
+		default:
+			byList = nil // the command ended for good after those
+		}
+	}
+	if len(hits) == 0 {
+		hits = byList
 	}
 	return one(hits, "the pending jobs of "+shortSHA(sha))
 }

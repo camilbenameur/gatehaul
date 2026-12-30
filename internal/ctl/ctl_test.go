@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -269,7 +270,7 @@ func TestRunHappyPath(t *testing.T) {
 	if !strings.HasPrefix(lines[0], "job=1-") || !strings.HasSuffix(lines[0], " state=succeeded exit=0") {
 		t.Fatalf("first line %q", lines[0])
 	}
-	if !strings.Contains(e.stdout.String(), "# job output: untrusted data\nok\n") || strings.Contains(e.stdout.String(), "next:") {
+	if !strings.Contains(e.stdout.String(), "# job output: untrusted data\n| ok\n") || strings.Contains(e.stdout.String(), "next:") {
 		t.Fatalf("stdout %q", e.stdout.String())
 	}
 	if len(e.api.submits) != 1 {
@@ -566,7 +567,7 @@ func TestLogPrintsTheChunkWithACursor(t *testing.T) {
 		t.Fatalf("exit %d; stderr %q", code, e.stderr.String())
 	}
 	s := e.stdout.String()
-	if !strings.Contains(s, "cursor=99") || !strings.Contains(s, "# job output: untrusted data\nFAIL x\n") || !strings.Contains(s, "next: gatehaul log "+id+" --since 99") {
+	if !strings.Contains(s, "cursor=99") || !strings.Contains(s, "# job output: untrusted data\n| FAIL x\n") || !strings.Contains(s, "next: gatehaul log "+id+" --since 99") {
 		t.Fatalf("stdout %q", s)
 	}
 }
@@ -579,11 +580,64 @@ func TestUpWithoutTerminalAndWithoutYes(t *testing.T) {
 	}
 	var v struct{ Code, Fix string }
 	decode(t, e.stderr, &v)
-	if v.Code != "confirmation_required" || v.Fix != "gatehaul up -n 2 --yes" {
+	if v.Code != "confirmation_required" || v.Fix != "gatehaul up --repo o/r -n 2 --yes" {
 		t.Fatalf("error %+v", v)
 	}
 	if len(e.be.created) != 0 {
 		t.Fatal("a codespace was created without confirmation")
+	}
+}
+
+func TestUpKeepsTheDevcontainerPath(t *testing.T) {
+	o := UpOptions{N: 1, Max: 3, Machine: "basicLinux32gb", DevcontainerPath: ".devcontainer/my api/devcontainer.json", JSON: true}
+	e := newEnv(t)
+	if code := e.c.Up(context.Background(), o); code != out.ExitInfra {
+		t.Fatalf("exit %d, want 5", code)
+	}
+	var v struct{ Fix string }
+	decode(t, e.stderr, &v)
+	if v.Fix != "gatehaul up --repo o/r -n 1 --yes --machine basicLinux32gb --devcontainer-path '.devcontainer/my api/devcontainer.json' --max 3" {
+		t.Errorf("fix = %q", v.Fix)
+	}
+
+	o.Yes = true
+	if code := e.c.Up(context.Background(), o); code != out.ExitOK || len(e.be.created) != 1 {
+		t.Fatalf("exit %d, created %v", code, e.be.created)
+	}
+	if got := e.be.created[0].DevcontainerPath; got != o.DevcontainerPath {
+		t.Errorf("devcontainer path = %q, want %q", got, o.DevcontainerPath)
+	}
+}
+
+// The repository may come from --repo or -C: a suggested command without it
+// would create a codespace for the repository of the current directory.
+func TestUpSuggestsTheSameRepositoryAndBinary(t *testing.T) {
+	const want = "/opt/gatehaul up --repo other/project -n 1 --yes"
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bare := Self{Prefix: "/opt/gatehaul"}
+	for _, c := range []struct {
+		name, code, fix string
+		yes             bool
+		self            Self
+	}{
+		{"no terminal", "confirmation_required", want, false, bare},
+		{"lock busy", "lock_busy", "wait for it to finish, then run: " + want, true, bare},
+		{"--repo given", "confirmation_required", want, false, Self{Prefix: "/opt/gatehaul", Repo: "other/project"}},
+	} {
+		e := newEnv(t)
+		e.c.Repo, e.c.Self = "other/project", c.self
+		e.c.Cache = job.NewCache(notADir) // the lock cannot be taken under a file
+		if code := e.c.Up(context.Background(), UpOptions{N: 1, Max: 2, Yes: c.yes, JSON: true}); code != out.ExitInfra {
+			t.Fatalf("%s: exit %d, want 5", c.name, code)
+		}
+		var v struct{ Code, Fix string }
+		decode(t, e.stderr, &v)
+		if v.Code != c.code || v.Fix != c.fix {
+			t.Errorf("%s: code %q, fix %q, want %q, %q", c.name, v.Code, v.Fix, c.code, c.fix)
+		}
 	}
 }
 

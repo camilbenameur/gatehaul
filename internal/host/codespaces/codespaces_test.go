@@ -225,6 +225,38 @@ func TestCreateLooksUpBranchAndMachine(t *testing.T) {
 	}
 }
 
+func TestCreatePassesTheDevcontainerPath(t *testing.T) {
+	f := (&ghx.Fake{}).On([]string{"gh", "codespace", "create"}, ghx.Stdout("cs-new-123\n"), nil)
+	b, _ := newBackend(f)
+	_, err := b.Create(context.Background(), host.CreateOptions{
+		Num: 1, Branch: "main", Machine: "m", IdleTimeout: time.Hour, Retention: time.Hour, DevcontainerPath: ".devcontainer/api/devcontainer.json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.Calls()[0], " "); !strings.HasSuffix(got, " --devcontainer-path .devcontainer/api/devcontainer.json") {
+		t.Errorf("create command = %q", got)
+	}
+}
+
+// gh asks for the devcontainer.json when the repository has several, or one at
+// another path, and cannot without a terminal. This is what it prints then.
+func TestCreateThatWouldPromptNamesTheFlag(t *testing.T) {
+	f := (&ghx.Fake{}).On([]string{"gh", "codespace", "create"},
+		ghx.Exit(1, "  ✓ Codespaces usage for this repository is paid for by o\nfailed to prompt: no terminal\n"), nil)
+	b, _ := newBackend(f)
+	_, err := b.Create(context.Background(), host.CreateOptions{Num: 1, Branch: "main", Machine: "m", IdleTimeout: time.Hour, Retention: time.Hour})
+	var oe *out.Error
+	if !errors.As(err, &oe) || oe.Code != out.CodeCreateFailed || oe.Exit != out.ExitInfra {
+		t.Fatalf("err = %v, want create_failed", err)
+	}
+	for _, want := range []string{"--devcontainer-path", "gh api repos/o/r/codespaces/devcontainers"} {
+		if !strings.Contains(oe.Fix, want) {
+			t.Errorf("fix %q lacks %q", oe.Fix, want)
+		}
+	}
+}
+
 func TestCreateErrors(t *testing.T) {
 	f := (&ghx.Fake{}).
 		On([]string{"gh", "codespace", "create"}, ghx.Exit(1, "HTTP 401: Bad credentials"), nil)

@@ -28,7 +28,7 @@ const patchTimeout = 5 * time.Minute
 var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // GenOptions configures Gen: the options of Run, and whether the sanitiser
-// lets the patch touch sensitive paths (gatehaul.toml, workflows, hooks).
+// lets the patch touch the paths that are otherwise refused (docs/SPEC.md §7).
 type GenOptions struct {
 	RunOptions
 	AllowSensitive bool
@@ -89,7 +89,11 @@ func (c *Controller) Apply(ctx context.Context, o ApplyOptions) int {
 	r := rs[0]
 	switch {
 	case !r.done:
-		return c.fail(o.JSON, &out.Error{Code: out.CodeJobNotDone, Message: fmt.Sprintf("job %s is still %s, so it has no patch yet", d.ID, r.state),
+		is := "is still " + string(r.state)
+		if r.state == job.Lost {
+			is = "has not ended" // lost by a list of codespaces, and not confirmed
+		}
+		return c.fail(o.JSON, &out.Error{Code: out.CodeJobNotDone, Message: fmt.Sprintf("job %s %s, so it has no patch yet", d.ID, is),
 			Fix: c.command("wait", d.ID), Exit: out.ExitRunning, ID: d.ID})
 	case r.state != job.Succeeded:
 		return c.fail(o.JSON, &out.Error{Code: out.CodeNoPatch, Message: fmt.Sprintf("job %s ended %s, so it has no patch", d.ID, r.state),
@@ -250,7 +254,7 @@ func (c *Controller) patchLocked(ctx context.Context, r *jobResult, expected str
 
 	top, err := (detect.Git{Runner: c.Runner, Dir: c.Dir}).TopLevel(ctx)
 	if err != nil {
-		e := asError(err, out.CodeNotGitRepo, "run gatehaul from inside the repository, then: "+c.command("apply", id))
+		e := asError(err, out.CodeNotGitRepo, "run gatehaul from inside the repository, then: "+commandLine(c.Self.elsewhere(), "apply", id))
 		e.ID = id
 		return &patchOutcome{sha: expected, err: e}
 	}
@@ -260,7 +264,12 @@ func (c *Controller) patchLocked(ctx context.Context, r *jobResult, expected str
 	// The sanitiser's own limits apply (files, bytes per file, bytes in all).
 	rep, err := patch.Check(ctx, c.Runner, top, r.d.SHA, data, expected, patch.Options{AllowSensitive: allowSensitive})
 	if err != nil {
-		e := asError(err, out.CodePatchError, "the base commit "+short(r.d.SHA)+" must exist locally; run git fsck, then: "+c.command("apply", id))
+		fix := "the base commit " + short(r.d.SHA) + " must exist locally; run git fsck, then: " + c.command("apply", id)
+		var hp *patch.HooksPathError
+		if errors.As(err, &hp) {
+			fix = "correct or unset core.hooksPath where git config --show-origin core.hooksPath says it is set, then: " + c.command("apply", id)
+		}
+		e := asError(err, out.CodePatchError, fix)
 		if e.Code == out.CodePatchError {
 			e.Message = "cannot check the patch of job " + id + ": " + oneLine(err.Error())
 		}
@@ -272,10 +281,9 @@ func (c *Controller) patchLocked(ctx context.Context, r *jobResult, expected str
 		p.sha = expected
 	}
 	if !rep.OK() {
-		fix := "the patch was not applied; review the listed paths, change the command so it does not write them, " +
-			"or rerun with --allow-sensitive if a sensitive path is expected: " + c.command("apply", id, "--allow-sensitive")
 		p.err = refusal(out.CodePatchRefused, id,
-			fmt.Sprintf("the patch of job %s was refused (%d problem(s)) and nothing was applied", id, len(rep.Problems)), fix)
+			fmt.Sprintf("the patch of job %s was refused (%d problem(s)) and nothing was applied", id, len(rep.Problems)),
+			refusedFix(c.Self, r.d, rep.Problems))
 		return p
 	}
 	if e := c.checkBase(ctx, r.d, top, rep.Files); e != nil {
@@ -327,9 +335,22 @@ func (c *Controller) writePatch(ctx context.Context, r *jobResult, p *patchOutco
 	return p
 }
 
+// refusedFix says what to do about a refused patch. It offers
+// --allow-sensitive only when that lifts every problem.
+func refusedFix(self Self, d job.Dispatch, problems []patch.Problem) string {
+	for _, p := range problems {
+		if p.Reason != patch.ReasonSensitive {
+			return "the patch was not applied; change the command, or what it runs, so that it does not make the refused changes, " +
+				"then run: " + rerun(self, d)
+		}
+	}
+	return "the patch was not applied; review the listed paths, change the command so it does not write them, " +
+		"or rerun with --allow-sensitive if a sensitive path is expected: " + commandLine(self, "apply", d.ID, "--allow-sensitive")
+}
+
 // conflictFix says what to do about a patch that does not fit. It blames a file
 // in the way only when git says so.
-func conflictFix(self string, d job.Dispatch, ae *patch.ApplyError) string {
+func conflictFix(self Self, d job.Dispatch, ae *patch.ApplyError) string {
 	if strings.Contains(ae.Detail, "already exists in working directory") {
 		return "a file that the patch adds already exists: move or delete it, then " + commandLine(self, "apply", d.ID)
 	}
@@ -355,13 +376,13 @@ func sameDir(a, b string) bool {
 
 // checkTree refuses a patch that would be written to another work tree than
 // the one the job was dispatched from.
-func checkTree(self string, d job.Dispatch, top string) *out.Error {
+func checkTree(self Self, d job.Dispatch, top string) *out.Error {
 	if d.Top == "" || sameDir(d.Top, top) {
 		return nil
 	}
 	return refusal(out.CodeWrongRepo, d.ID,
 		fmt.Sprintf("job %s was dispatched from the work tree %s, not from %s, so its patch was not applied", d.ID, d.Top, top),
-		"run the command from that work tree: "+commandLine(self, "apply", d.ID))
+		"run the command from that work tree: "+commandLine(self.elsewhere(), "apply", d.ID))
 }
 
 // checkBase refuses a patch whose base is not the work tree's: HEAD must be the
@@ -377,9 +398,11 @@ func (c *Controller) checkBase(ctx context.Context, d job.Dispatch, top string, 
 		return e
 	}
 	stale := func(head, why string) *out.Error {
+		here := d
+		here.Asked = "" // what is checked out, not the ref the job ran on
 		return refusal(out.CodeStaleBase, d.ID,
 			fmt.Sprintf("job %s ran on commit %s, but the work tree %s is at %s (%s), so its patch was not applied", d.ID, short(d.SHA), top, head, why),
-			"check out the dispatched commit with git checkout "+d.SHA+" and run: "+c.command("apply", d.ID)+"; or run again on this commit: "+rerun(c.Self, d))
+			"check out the dispatched commit with git checkout "+d.SHA+" and run: "+c.command("apply", d.ID)+"; or run again on this commit: "+rerun(c.Self, here))
 	}
 	head, err := (detect.Git{Runner: c.Runner, Dir: top}).Head(ctx)
 	if errors.Is(err, detect.ErrNoCommit) {
@@ -548,14 +571,7 @@ func (c *Controller) writePatchErrors(rs []*jobResult, asJSON bool) {
 
 // safeText replaces control characters, so that text from a job cannot move
 // the cursor or forge a line.
-func safeText(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return '?'
-		}
-		return r
-	}, s)
-}
+func safeText(s string) string { return out.SafeText(s) }
 
 func safePaths(paths []string) []string {
 	res := make([]string, len(paths))

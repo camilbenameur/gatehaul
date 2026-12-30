@@ -57,8 +57,9 @@ func (c *Controller) dispatch(ctx context.Context, o RunOptions, kind string, al
 	if o.Prio < 0 || o.Prio > 9 {
 		return nil, c.fail(o.JSON, usageError("--prio must be between 0 and 9", verb+" --prio 5 -- <cmd>"))
 	}
-	if o.Timeout <= 0 || o.Block < 0 {
-		return nil, c.fail(o.JSON, usageError("--timeout must be positive and --block must not be negative", verb+" --timeout 30m --block 5m -- <cmd>"))
+	if o.Timeout < time.Second || o.Timeout > runner.MaxJobTimeout || o.Block < 0 {
+		return nil, c.fail(o.JSON, usageError(fmt.Sprintf("--timeout must be between 1s and %.0fh, and --block must not be negative", runner.MaxJobTimeout.Hours()),
+			verb+" --timeout 30m --block 5m -- <cmd>"))
 	}
 
 	sha, fullRef, e := c.commit(ctx, o.Ref)
@@ -95,9 +96,12 @@ func (c *Controller) dispatch(ctx context.Context, o RunOptions, kind string, al
 			Fix: "gatehaul up", Exit: out.ExitInfra})
 	}
 	h, ok := pickHost(hosts, o.Host)
-	if !ok {
+	if !ok && o.Host > 0 {
 		return nil, c.fail(o.JSON, &out.Error{Code: out.CodeHostGone, Message: fmt.Sprintf("%s does not exist", host.DisplayName(o.Host)),
 			Fix: fmt.Sprintf("gatehaul up -n %d", o.Host), Exit: out.ExitInfra})
+	}
+	if !ok {
+		h = hosts[0] // no host can be used: say what is wrong with one of them
 	}
 	if e := unusable(h); e != nil {
 		return nil, c.fail(o.JSON, e)
@@ -149,6 +153,7 @@ func (c *Controller) dispatch(ctx context.Context, o RunOptions, kind string, al
 		ID: id, Repo: c.Repo, Host: h.DisplayName, HostNum: h.Num, HostID: p.HostID, HostName: h.Name, Ref: fullRef,
 		Key: req.Key, SHA: sha, Kind: req.Kind, Cmd: CommandString(o.Cmd), Dir: subdir, Fingerprint: req.Fingerprint,
 		SubmittedAt: c.Clock.Now().UTC().Format(time.RFC3339), Gate: o.Gate,
+		Asked: o.Ref, TimeoutS: int64(o.Timeout / time.Second),
 	}
 	if kind == runner.KindGen {
 		// The patch of a gen job is applied to this work tree and no other.

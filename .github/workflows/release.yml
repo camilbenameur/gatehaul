@@ -55,6 +55,17 @@ jobs:
             exit 1
           fi
 
+      # An installed plugin is updated only when the version of its manifest
+      # changes, and the skill asks for the CLI of that version.
+      - name: Refuse a tag that differs from the version of the plugin manifest
+        if: github.event_name == 'push'
+        run: |
+          version=$(jq -r .version .claude-plugin/plugin.json)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::$GITHUB_REF_NAME is not v$version, the version in .claude-plugin/plugin.json: nothing is built or signed"
+            exit 1
+          fi
+
       - name: Install the Go toolchain that go.mod names
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -105,7 +116,9 @@ jobs:
             SHA256SUMS
           for f in gatehaul_*; do
             case "$f" in *.sbom.json) continue ;; esac
-            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF"
           done
 
       - name: Build a snapshot; nothing is signed or published

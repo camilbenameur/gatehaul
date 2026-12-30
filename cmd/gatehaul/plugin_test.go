@@ -2,10 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/camilbenameur/gatehaul/internal/ctl"
+	"github.com/camilbenameur/gatehaul/internal/job"
 )
 
 // The repository is also a Claude Code plugin and marketplace. These tests keep
@@ -46,6 +51,13 @@ func TestPluginManifests(t *testing.T) {
 	if market.Name != "gatehaul" || len(market.Plugins) != 1 || market.Plugins[0].Name != "gatehaul" || market.Plugins[0].Source != "./" {
 		t.Errorf("marketplace.json must list the plugin at the repository root: %+v", market)
 	}
+
+	// The skill teaches the commands of the CLI released with it, so it must
+	// send a user whose CLI is older to the installer.
+	need := "needs gatehaul v" + plugin.Version + " or later"
+	if !strings.Contains(string(readRepoFile(t, "skills/gatehaul/SKILL.md")), need) {
+		t.Errorf("SKILL.md does not say %q, the version of plugin.json", need)
+	}
 }
 
 func TestSkillFrontmatter(t *testing.T) {
@@ -79,6 +91,90 @@ func TestSkillFrontmatter(t *testing.T) {
 	}
 	if d := fields["description"]; d == "" || len(d) > 1536 {
 		t.Errorf("description must be set and at most 1536 characters, has %d", len(d))
+	}
+
+	// These run without a permission prompt. The commands that create or delete
+	// a codespace, start or retry a patch (gen, apply) or approve a gate must
+	// ask. wait writes to the working tree too, since it applies the patch of a
+	// gen that has finished, but it never widens what that gen was allowed.
+	var allowed []string
+	for _, cmd := range []string{"doctor", "version", "run", "wait", "log", "status", "queue", "cancel"} {
+		allowed = append(allowed, "Bash(gatehaul "+cmd+" *)")
+	}
+	// The installer runs unasked for the newest release only: with an argument
+	// it can install one that has no build provenance.
+	allowed = append(allowed, "Bash(${CLAUDE_SKILL_DIR}/scripts/install.sh)", "Bash(bash ${CLAUDE_SKILL_DIR}/scripts/install.sh)")
+	if got := strings.Split(fields["allowed-tools"], ", "); !slices.Equal(got, allowed) {
+		t.Errorf("allowed-tools = %q, want %q", got, allowed)
+	}
+}
+
+// TestSkillKeepsBuildsFromSource: "go build" in a checkout records a
+// pseudo-version, v0.0.0-<date>-<commit> in a clone without tags. Read as a
+// release it is older than any other, and the installer would replace it.
+func TestSkillKeepsBuildsFromSource(t *testing.T) {
+	pseudo := regexp.MustCompile("`v0\\.0\\.0-[0-9]{14}-[0-9a-f]{12}`")
+	stated := slices.ContainsFunc(strings.Split(string(readRepoFile(t, "skills/gatehaul/SKILL.md")), "\n"), func(line string) bool {
+		return strings.Contains(line, "Run `gatehaul version`") && strings.Contains(line, "`dev`") && strings.Contains(line, "`+dirty`") && pseudo.MatchString(line)
+	})
+	if !stated {
+		t.Error("the version step of SKILL.md does not say what a build from source prints: dev, a pseudo-version or +dirty")
+	}
+}
+
+// TestProvenanceConditionIsStated: with a gh that has no "attestation" command
+// the installer checks the checksum alone, so the README must not promise more.
+func TestProvenanceConditionIsStated(t *testing.T) {
+	promises := 0
+	for i, line := range strings.Split(string(readRepoFile(t, "README.md")), "\n") {
+		if !strings.Contains(line, "install") || !strings.Contains(line, "build provenance") {
+			continue
+		}
+		promises++
+		if !strings.Contains(line, "when your `gh` can") {
+			t.Errorf("README.md:%d promises the check of the build provenance without its condition: %s", i+1, line)
+		}
+	}
+	if promises == 0 {
+		t.Error("README.md no longer says what the installer checks")
+	}
+}
+
+// TestIdleShutdownIsStated: a job outlives the agent only until GitHub stops an
+// idle codespace, and the reader must learn it where the promise is made.
+func TestIdleShutdownIsStated(t *testing.T) {
+	limit := fmt.Sprintf("%d minutes", int(ctl.DefaultIdleTimeout.Minutes()))
+	for _, path := range []string{"README.md", "skills/gatehaul/SKILL.md"} {
+		stated := slices.ContainsFunc(strings.Split(string(readRepoFile(t, path)), "\n"), func(line string) bool {
+			return strings.Contains(line, "idle timeout") && strings.Contains(line, limit)
+		})
+		if !stated {
+			t.Errorf("%s has no line with the idle timeout and its %s", path, limit)
+		}
+	}
+}
+
+// TestOlderReleasesRefuseLessIsStated: the skill and the threat model are read
+// from main, also with a released CLI that applies some of the paths they list
+// as refused. The list must say so where it is made.
+func TestOlderReleasesRefuseLessIsStated(t *testing.T) {
+	for _, path := range []string{"skills/gatehaul/SKILL.md", "docs/threat-model.md"} {
+		stated := slices.ContainsFunc(strings.Split(string(readRepoFile(t, path)), "\n- "), func(item string) bool {
+			return strings.Contains(item, ".github/actions/") && strings.Contains(item, "v0.1.0-alpha.5")
+		})
+		if !stated {
+			t.Errorf("%s does not say, with the list of refused paths, that releases up to v0.1.0-alpha.5 refuse less", path)
+		}
+	}
+}
+
+// TestUnreadRatchetIsStated: releases up to v0.1.0-alpha.5 stored the ratchet
+// of a ref given by name under git's "--end-of-options". It is not read any
+// more, so a lower test count can pass once: the specification must say it.
+func TestUnreadRatchetIsStated(t *testing.T) {
+	old := "refs/gatehaul/ratchet/" + job.BranchKey("--end-of-options")
+	if !strings.Contains(string(readRepoFile(t, "docs/SPEC.md")), old) {
+		t.Errorf("docs/SPEC.md does not name %s, the ratchet that is no longer read", old)
 	}
 }
 

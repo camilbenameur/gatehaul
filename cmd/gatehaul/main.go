@@ -94,7 +94,7 @@ Usage:
   gatehaul doctor [--json] [--repo owner/repo] [-C dir]
                      check gh, authentication, git, the repository and the hosts;
                      every problem comes with the command that fixes it
-  gatehaul up [-n 1] [--machine M] [--max 2] [--yes] [--dry-run] [--json]
+  gatehaul up [-n 1] [--machine M] [--devcontainer-path P] [--max 2] [--yes] [--dry-run] [--json]
                      create the missing gatehaul-<i> codespaces (uses your quota;
                      without a terminal, --yes is required)
   gatehaul down [--delete] [--json]

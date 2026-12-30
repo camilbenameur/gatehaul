@@ -114,6 +114,10 @@ func TestClassify(t *testing.T) {
 		{"HTTP 401: Bad credentials (https://api.github.com/user)", out.CodeNotLoggedIn},
 		{"To get started with GitHub CLI, please run:  gh auth login", out.CodeNotLoggedIn},
 		{"API rate limit exceeded for user", out.CodeRateLimited},
+		// GitHub answers 403 to a rate limit too, and gh prints the URL, which
+		// names codespaces: neither means that the scope is missing.
+		{"error getting codespaces: HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/repos/o/r/codespaces?per_page=100)", out.CodeRateLimited},
+		{"getting full codespace details: HTTP 403: You have exceeded a secondary rate limit. (https://api.github.com/user/codespaces/cs-1)", out.CodeRateLimited},
 		{"dial tcp: lookup api.github.com: no such host", out.CodeNetwork},
 		{"something nobody has seen before", out.CodeGHError},
 	}

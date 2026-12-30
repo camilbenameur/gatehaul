@@ -72,6 +72,9 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"probe_lists_unfinished_jobs", scenarioProbeJobs},
 		{"lost_job", scenarioLost},
 		{"log_filters", scenarioLog},
+		{"log_longer_than_an_answer", scenarioLongLog},
+		{"long_matching_line_comes_whole", scenarioLongMatch},
+		{"log_pattern_waits_for_the_end_of_a_line", scenarioUnfinishedLine},
 		{"request_validation", scenarioValidation},
 		{"script_is_ascii_lf", scenarioScript},
 		{"queued_job_is_replayed_once", scenarioQueuedReplay},
@@ -92,6 +95,15 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"gen_patch_leaves_out_ignored_caches", scenarioGenIgnoredCache},
 		{"gen_patch_over_the_limit_fails", scenarioGenPatchTooLarge},
 		{"gen_patch_failure_has_a_reason", scenarioGenPatchReason},
+		{"gen_patch_leaves_out_files_that_are_not_normalised", scenarioGenNotNormalised},
+		{"gen_patch_after_the_runner_index_was_flagged", scenarioGenIndexFlagged},
+		{"gen_patch_after_the_command_pruned_the_repository", scenarioGenPruned},
+		{"refused_bundle_has_a_reason", scenarioRefusedBundle},
+		{"job_of_a_submit_still_at_work_is_queued", scenarioSubmitting},
+		{"full_disk_does_not_block_the_host", scenarioFullDisk},
+		{"full_disk_on_a_new_host", scenarioFullDiskNewHost},
+		{"job_cancelled_on_a_full_disk_never_runs", scenarioFullDiskCancelQueued},
+		{"submit_cleans_the_host_once_a_day", scenarioDailyGC},
 	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
@@ -954,6 +966,140 @@ func scenarioLog(t *testing.T, b host.Backend) {
 	wantRemote(t, err, runner.ErrCodeUnknownJob)
 }
 
+// scenarioLongLog: a pattern is searched in the whole log, not in the first or
+// the last 100 KiB of it, and whatever is read in several answers adds up.
+func scenarioLongLog(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	sha := r.commit("a.txt", "one\n")
+	const (
+		early = "FAIL early\n"
+		late  = "FAIL late\n"
+	)
+	wide := strings.Repeat("y", 150_000) + "\n" // one line longer than an answer
+	fill := strings.Repeat(strings.Repeat("x", 99)+"\n", 3000)
+	req := r.req(`echo "FAIL early"; head -c 297000 /dev/zero | tr '\0' x | fold -w 99; echo
+head -c 150000 /dev/zero | tr '\0' y; echo; echo "FAIL late"; echo end`, sha)
+	r.submit(req)
+	wantState(t, r.waitDone(req.ID), "succeeded")
+	get := func(lr runner.LogRequest) (string, runner.LogChunk) {
+		t.Helper()
+		lr.ID = req.ID
+		ch, err := r.c.Log(t.Context(), lr)
+		if err != nil {
+			t.Fatalf("log %+v: %v", lr, err)
+		}
+		return decode(t, ch.DataB64), ch
+	}
+	// all follows the cursor to the end, in at most 20 calls.
+	all := func(lr runner.LogRequest) (text string, calls int) {
+		t.Helper()
+		for calls < 20 {
+			got, ch := get(lr)
+			text += got
+			calls++
+			if !ch.Truncated {
+				break
+			}
+			lr.Since = ch.Cursor
+		}
+		return text, calls
+	}
+
+	if got, _ := all(runner.LogRequest{}); got != early+fill+wide+late+"end\n" {
+		t.Errorf("the chunks of the log add up to %d bytes that are not the log", len(got))
+	}
+	if got, _ := get(runner.LogRequest{TailLines: 2}); got != late+"end\n" {
+		t.Errorf("tail = %q, want the last two lines", got)
+	}
+
+	got, ch := get(runner.LogRequest{Grep: "^FAIL"})
+	if got != early+late || ch.Truncated || ch.Cursor != ch.Size {
+		t.Errorf("grep = %q, truncated %v, cursor %d of %d; want both lines in one answer", got, ch.Truncated, ch.Cursor, ch.Size)
+	}
+	if got, ch := get(runner.LogRequest{Grep: "^FAIL", TailLines: 5}); got != early+late || ch.Truncated {
+		t.Errorf("grep and tail 5 = %q, truncated %v; want both lines", got, ch.Truncated)
+	}
+	if got, _ := get(runner.LogRequest{Grep: "^FAIL", TailLines: 1}); got != late {
+		t.Errorf("grep and tail 1 = %q, want the last match", got)
+	}
+
+	// The matches that do not fit come next, from the first one left out.
+	if got, calls := all(runner.LogRequest{Grep: "^FAIL", MaxBytes: 15}); got != early+late || calls != 2 {
+		t.Errorf("grep with max_bytes = %q in %d calls, want one match in each of 2 calls", got, calls)
+	}
+	if got, calls := all(runner.LogRequest{Grep: "x"}); got != fill || calls != 3 {
+		t.Errorf("300 kB of matches: %d bytes in %d calls, want %d in 3", len(got), calls, len(fill))
+	}
+	if got, calls := all(runner.LogRequest{Grep: "^y"}); got != wide || calls != 2 {
+		t.Errorf("a match longer than an answer: %d bytes in %d calls, want %d in 2", len(got), calls, len(wide))
+	}
+	if got, _ := get(runner.LogRequest{Grep: "x", TailLines: 5000}); got != fill[len(fill)-1024*100:] {
+		t.Errorf("tail of 300 kB of matches: %d bytes, want the last whole lines that fit in an answer", len(got))
+	}
+
+	_, err := r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "foo("})
+	wantRemote(t, err, runner.ErrCodeBadRequest)
+}
+
+// scenarioLongMatch: the pieces of a matching line longer than an answer add up
+// to the line, even when what is left of it does not match the pattern by itself.
+func scenarioLongMatch(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	req := r.req(`printf 'skip\nFAIL '; head -c 250000 /dev/zero | tr '\0' y; printf ' END\nFAIL next\n'`, r.commit("a.txt", "one\n"))
+	r.submit(req)
+	wantState(t, r.waitDone(req.ID), "succeeded")
+	want := "FAIL " + strings.Repeat("y", 250_000) + " END\nFAIL next\n"
+	lr := runner.LogRequest{ID: req.ID, Grep: "^FAIL"}
+	var got string
+	for calls := 0; calls < 10; calls++ {
+		ch, err := r.c.Log(t.Context(), lr)
+		if err != nil {
+			t.Fatalf("log %+v: %v", lr, err)
+		}
+		got += decode(t, ch.DataB64)
+		if !ch.Truncated {
+			break
+		}
+		lr.Since = ch.Cursor
+	}
+	if got != want {
+		t.Errorf("the pieces add up to %d bytes ending in %q, want the %d bytes of the two lines", len(got), got[max(0, len(got)-20):], len(want))
+	}
+
+	// The last piece of the only match: the cursor is then the end of the log.
+	ch, err := r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "END$", Since: 200_000})
+	if err != nil {
+		t.Fatalf("log: %v", err)
+	}
+	if ch.Truncated || ch.Cursor != ch.Size || !strings.HasSuffix(decode(t, ch.DataB64), "y END\n") {
+		t.Errorf("last piece: cursor %d of %d, truncated %v", ch.Cursor, ch.Size, ch.Truncated)
+	}
+}
+
+// scenarioUnfinishedLine: a pattern is not tried on the line that a running job
+// has not ended yet, even one longer than what is asked for.
+func scenarioUnfinishedLine(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	req := r.reqTimeout(`printf 'FAIL %0100d' 0; sleep 30`, r.commit("a.txt", "one\n"), 60*time.Second)
+	r.submit(req)
+	var ch runner.LogChunk
+	r.poll("the start of the line is in the log", func() bool {
+		var err error
+		ch, err = r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "FAIL", MaxBytes: 10})
+		if err != nil {
+			t.Fatalf("log: %v", err)
+		}
+		return ch.Size == 105
+	})
+	if ch.State != "running" || ch.DataB64 != "" || ch.Cursor != 0 || ch.Truncated {
+		t.Errorf("log = %+v, want nothing yet and the cursor at 0", ch)
+	}
+	if _, err := r.c.Cancel(t.Context(), req.ID); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	r.noProcs(req.ID)
+}
+
 // unknownID is a well-formed id that no job has.
 func (r *rig) unknownID() string { return fmt.Sprintf("%d-01TEST%020d", r.h.Num, 99999) }
 
@@ -1515,4 +1661,387 @@ func scenarioGenPatchReason(t *testing.T, b host.Backend) {
 	wantContains(t, "reason", st.Reason, "commit")
 	_, err := r.c.Patch(t.Context(), req.ID)
 	wantRemote(t, err, runner.ErrCodeNoPatch)
+}
+
+// scenarioGenIndexFlagged: a command that reaches the index of the runner, from
+// wt/<key>, hides nothing from the gate or from the patch.
+func scenarioGenIndexFlagged(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	req := r.genReq(`echo changed >> f.txt
+GIT_INDEX_FILE="$PWD/../../jobs/$GATEHAUL_JOB/patch.idx" git update-index --skip-worktree f.txt`,
+		r.commit("f.txt", "hello\n"))
+	r.submit(req)
+	st := r.waitDone(req.ID)
+	wantState(t, st, "succeeded")
+	if !st.TreeDirty {
+		t.Errorf("tree_dirty_after = false for a modified tracked file")
+	}
+	wantContains(t, "patch", string(r.patchBytes(st)), "+changed")
+}
+
+// scenarioRefusedBundle: what git says about a bundle it refuses is in the
+// message, even when it is short.
+func scenarioRefusedBundle(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	req := r.req("true", r.commit("a.txt", "one\n"))
+	const junk = "not a bundle\n"
+	req.Bundle = func() (io.ReadCloser, int64, error) {
+		return io.NopCloser(strings.NewReader(junk)), int64(len(junk)), nil
+	}
+	_, err := r.c.Submit(t.Context(), req)
+	wantRemote(t, err, runner.ErrCodeBundleInvalid)
+	wantContains(t, "error", err.Error(), "does not look like")
+}
+
+// slowGit puts a git first on the PATH of the host whose "fetch" waits for the
+// file it returns: a submit then stops between its bundle and its job.
+func slowGit(t *testing.T, inj Injector) (goOn string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	goOn = filepath.Join(dir, "go-on")
+	// It also stops waiting when the test is over and its directory is gone.
+	shim := fmt.Sprintf(`#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = fetch ]; then
+    while [ -d '%s' ] && [ ! -e '%s' ]; do sleep 0.1; done
+  fi
+done
+exec '%s' "$@"
+`, dir, goOn, realGit)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inj.SetEnv("PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"))
+	return goOn
+}
+
+// poll returns once ok does, and fails after 15 s.
+func (r *rig) poll(what string, ok func() bool) {
+	r.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			r.t.Fatalf("%s: still not so after 15s", what)
+		}
+		if err := (clock.Real{}).Sleep(r.t.Context(), 50*time.Millisecond); err != nil {
+			r.t.Fatalf("%s: %v", what, err)
+		}
+	}
+}
+
+// lockAwaited reports whether a process is blocked on a flock of file.
+func lockAwaited(file string) bool {
+	id, err := exec.Command("stat", "-c", "%i", file).Output()
+	if err != nil {
+		return false
+	}
+	locks, _ := os.ReadFile("/proc/locks")
+	for _, line := range strings.Split(string(locks), "\n") {
+		if strings.Contains(line, "-> FLOCK") && strings.Contains(line, ":"+strings.TrimSpace(string(id))+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// scenarioSubmitting: the connection of a submit is lost while the host still
+// works on it. The job will exist: it is queued, never unknown, and a cancel
+// stops it before it runs.
+func scenarioSubmitting(t *testing.T, b host.Backend) {
+	inj := injector(t, b)
+	r := newRig(t, b)
+	sha := r.commit("a.txt", "one\n")
+	goOn := slowGit(t, inj)
+	cutSubmit := func(req runner.SubmitRequest) <-chan error {
+		t.Helper()
+		req.Bundle = r.bundle(sha, "")
+		done := make(chan error, 1)
+		inj.InjectCutAfter(runner.Marker + " HELLO")
+		go func() {
+			_, err := r.c.Submit(t.Context(), req)
+			done <- err
+		}()
+		r.poll("the bundle is on the host", func() bool {
+			st, err := os.Stat(filepath.Join(r.jobDir(req.ID), "bundle"))
+			return err == nil && st.Size() > 0
+		})
+		inj.InjectCutAfter("") // only the submit is cut
+		return done
+	}
+	release := func() {
+		t.Helper()
+		if err := os.WriteFile(goOn, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kept := r.req("echo kept", sha)
+	done := cutSubmit(kept)
+	// Even a submit that writes nothing for a long time: its lock is what counts.
+	r.age(r.jobDir(kept.ID), 5*time.Minute)
+	sts, err := r.c.Wait(t.Context(), runner.WaitRequest{IDs: []string{kept.ID}})
+	if err != nil {
+		t.Fatalf("wait during the submit: %v", err)
+	}
+	if sts[0].State != "queued" || sts[0].HostID == "" {
+		t.Errorf("job of a submit at work = %+v, want queued", sts[0])
+	}
+	if ch, err := r.c.Log(t.Context(), runner.LogRequest{ID: kept.ID}); err != nil || ch.State != "queued" || ch.Size != 0 {
+		t.Errorf("log during the submit = %+v, %v; want an empty log, queued", ch, err)
+	}
+	release()
+	if err := <-done; !errors.Is(err, runner.ErrOutcomeUnknown) {
+		t.Fatalf("cut submit: error = %v, want ErrOutcomeUnknown", err)
+	}
+	wantState(t, r.waitDone(kept.ID), "succeeded")
+
+	if err := os.Remove(goOn); err != nil {
+		t.Fatal(err)
+	}
+	dropped := r.req("sleep 60", sha)
+	done = cutSubmit(dropped)
+	cancelled := make(chan error, 1)
+	go func() {
+		_, err := r.c.Cancel(t.Context(), dropped.ID)
+		cancelled <- err
+	}()
+	r.poll("the cancel waits for the submit", func() bool {
+		return len(cancelled) > 0 || lockAwaited(filepath.Join(r.jobDir(dropped.ID), "submit.lock"))
+	})
+	release()
+	if err := <-done; !errors.Is(err, runner.ErrOutcomeUnknown) {
+		t.Fatalf("submit cut before the cancel: error = %v, want ErrOutcomeUnknown", err)
+	}
+	if err := <-cancelled; err != nil {
+		t.Fatalf("cancel during the submit: %v", err)
+	}
+	wantState(t, r.waitDone(dropped.ID), "cancelled")
+
+	// A submit that was killed leaves its directory: nobody will finish it.
+	dead := r.req("true", sha)
+	if err := os.Mkdir(r.jobDir(dead.ID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.age(r.jobDir(dead.ID), 5*time.Minute)
+	_, err = r.c.Wait(t.Context(), runner.WaitRequest{IDs: []string{dead.ID}})
+	wantRemote(t, err, runner.ErrCodeUnknownJob)
+	_, err = r.c.Cancel(t.Context(), dead.ID)
+	wantRemote(t, err, runner.ErrCodeUnknownJob)
+}
+
+// fullDisk makes every later call find a disk where nothing can be written: a
+// file size limit of 0 fails like a full disk, without a mount. BASH_COMPAT
+// makes bash put its here-strings in files, as bash 5.0 does.
+func fullDisk(t *testing.T, inj Injector) {
+	t.Helper()
+	rc := filepath.Join(t.TempDir(), "full.sh")
+	if err := os.WriteFile(rc, []byte("trap '' XFSZ\nulimit -f 0\nBASH_COMPAT=50\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inj.SetEnv("BASH_ENV=" + rc)
+}
+
+// scenarioFullDisk: a job that filled the disk can still be read, waited for
+// and stopped, and the host still answers a probe, which is what lets
+// "gatehaul down --delete" remove it.
+func scenarioFullDisk(t *testing.T, b host.Backend) {
+	inj := injector(t, b)
+	r := newRig(t, b)
+	sha := r.commit("a.txt", "one\n")
+	req := r.reqTimeout("echo started; sleep 60", sha, 120*time.Second)
+	r.submit(req)
+	r.waitRunning(req.ID)
+	r.poll("the first line is in the log", func() bool { return r.logText(req.ID) != "" })
+
+	fullDisk(t, inj)
+	p, err := r.c.Probe(t.Context())
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if p.Running == nil || p.Running.ID != req.ID {
+		t.Errorf("running = %+v, want %s", p.Running, req.ID)
+	}
+	wantContains(t, "log", r.logText(req.ID), "started")
+	if sts, err := r.c.Wait(t.Context(), runner.WaitRequest{IDs: []string{req.ID}}); err != nil || len(sts) != 1 || sts[0].State != "running" {
+		t.Errorf("wait = %+v, %v; want the running job", sts, err)
+	}
+	if ch, err := r.c.Log(t.Context(), runner.LogRequest{ID: req.ID, Grep: "^start", TailLines: 1}); err != nil || decode(t, ch.DataB64) != "started\n" {
+		t.Errorf("filtered log = %+v, %v", ch, err)
+	}
+	next := r.req("true", sha)
+	next.Bundle = r.bundle(sha, "")
+	_, err = r.c.Submit(t.Context(), next)
+	wantRemote(t, err, runner.ErrCodeDiskFull)
+	st, err := r.c.Cancel(t.Context(), req.ID)
+	if err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	wantState(t, st, "cancelled")
+	r.noProcs(req.ID)
+	if left, _ := filepath.Glob(filepath.Join(b.Root(r.h), ".exec-probe.*")); len(left) != 0 {
+		t.Errorf("the calls left %v behind", left)
+	}
+}
+
+// scenarioFullDiskNewHost: a runner that has to be installed says what is wrong.
+func scenarioFullDiskNewHost(t *testing.T, b host.Backend) {
+	inj := injector(t, b)
+	r := newRig(t, b)
+	fullDisk(t, inj)
+	_, err := r.c.Probe(t.Context())
+	wantRemote(t, err, runner.ErrCodeDiskFull)
+}
+
+// commitRaw commits the files as they are, which "git add" would not do under
+// these attributes.
+func (r *rig) commitRaw(attributes string, files map[string]string) string {
+	r.t.Helper()
+	r.commit(".gitattributes", attributes)
+	for name, content := range files {
+		file := filepath.Join(r.t.TempDir(), "raw")
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			r.t.Fatal(err)
+		}
+		git(r.t, r.repo, "update-index", "--add", "--cacheinfo", "100644,"+git(r.t, r.repo, "hash-object", "-w", "--no-filters", file)+","+name)
+	}
+	git(r.t, r.repo, "commit", "-q", "-m", "add the files as they are")
+	return git(r.t, r.repo, "rev-parse", "HEAD")
+}
+
+// scenarioGenPruned: the recorded content of a file that is not normalised is
+// referenced by no commit. A command that prunes does not take it away.
+func scenarioGenPruned(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	sha := r.commitRaw("*.bat text eol=crlf\n", map[string]string{"w.bat": "echo w\r\n"})
+	req := r.genReq(`git gc --prune=now -q; printf 'new\n' > c.txt`, sha)
+	r.submit(req)
+	st := r.waitDone(req.ID)
+	wantState(t, st, "succeeded")
+	patch := string(r.patchBytes(st))
+	wantContains(t, "patch", patch, "c.txt")
+	if strings.Contains(patch, "w.bat") || st.TreeDirty {
+		t.Errorf("tree_dirty_after %v, patch = %q; want c.txt only", st.TreeDirty, patch)
+	}
+}
+
+// scenarioFullDiskCancelQueued: the end of a queued job cannot be recorded on a
+// full disk, but the cancel is: the job is launched again and does not run.
+func scenarioFullDiskCancelQueued(t *testing.T, b host.Backend) {
+	inj := injector(t, b)
+	r := newRig(t, b)
+	first, queued := queuedBehindARunningJob(r, "echo never")
+	restart(t, queued.ID) // its shell could not write its end either
+
+	fullDisk(t, inj)
+	_, err := r.c.Cancel(t.Context(), queued.ID)
+	wantRemote(t, err, runner.ErrCodeDiskFull)
+
+	inj.SetEnv("BASH_ENV=") // there is room again
+	r.age(filepath.Join(r.jobDir(queued.ID), "meta.json"), 5*time.Minute)
+	if _, err := r.c.Cancel(t.Context(), first.ID); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	wantState(t, r.waitDone(queued.ID), "cancelled")
+	if strings.Contains(r.logText(queued.ID), "never") {
+		t.Errorf("a cancelled job ran")
+	}
+}
+
+// scenarioGenNotNormalised: a file stored with CRLF under "eol=crlf" differs
+// from its commit as soon as it is checked out. The patch holds it only when the
+// command changed it, converted its line endings or staged it, and applies to
+// the commit.
+func scenarioGenNotNormalised(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	files := map[string]string{}
+	for _, name := range []string{"w.bat", "v.bat", "[w].bat", "conv ert.bat", "staged.bat", "committed.bat"} {
+		files[name] = "echo " + name + "\r\n"
+	}
+	sha := r.commitRaw("*.bat text eol=crlf\n", files)
+	// touch: the same bytes written again are no change.
+	req := r.genReq(`printf 'new\n' > c.txt; printf 'more\r\n' >> v.bat; touch w.bat
+sed -i 's/\r$//' 'conv ert.bat'
+git add --renormalize committed.bat && git -c user.name=t -c user.email=t@example.invalid commit -qm renormalised
+git add --renormalize staged.bat`, sha)
+	r.submit(req)
+	st := r.waitDone(req.ID)
+	wantState(t, st, "succeeded")
+
+	file := filepath.Join(t.TempDir(), "patch")
+	if err := os.WriteFile(file, r.patchBytes(st), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, r.repo, "read-tree", sha)
+	git(t, r.repo, "apply", "--cached", file)
+	const want = "c.txt\ncommitted.bat\nconv ert.bat\nstaged.bat\nv.bat"
+	if got := git(t, r.repo, "diff", "--cached", "--name-only", sha); got != want {
+		t.Errorf("the patch changes %q, want %q", got, want)
+	}
+}
+
+// scenarioDailyGC: submit removes the old results, at most once a day.
+func scenarioDailyGC(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	sha := r.commit("a.txt", "one\n")
+	run := func() string {
+		t.Helper()
+		req := r.req("true", sha)
+		r.submit(req)
+		wantState(t, r.waitDone(req.ID), "succeeded")
+		return req.ID
+	}
+	const day = 24 * time.Hour
+	write := func(path string, age time.Duration) {
+		t.Helper()
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.age(path, age)
+	}
+	old, recent := run(), run()
+	r.age(filepath.Join(r.jobDir(old), "exit.json"), 8*day)
+	dead := r.jobDir(r.req("true", sha).ID) // a submit that died with its bundle
+	if err := os.Mkdir(dead, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(dead, "bundle"), 2*day)
+	r.age(dead, 2*day)
+	gone := func(dir string) bool { _, err := os.Stat(dir); return err != nil }
+
+	stamp := filepath.Join(b.Root(r.h), "gc.stamp")
+	write(stamp, day/2)
+	run()
+	if len(cleaners(b.Root(r.h))) != 0 || gone(r.jobDir(old)) || gone(dead) {
+		t.Fatalf("the host was cleaned again after half a day")
+	}
+	write(stamp, 2*day)
+	run()
+	r.poll("the old job and the dead submit are removed", func() bool { return gone(r.jobDir(old)) && gone(dead) })
+	r.poll("the cleaning ends", func() bool { return len(cleaners(b.Root(r.h))) == 0 })
+	if gone(r.jobDir(recent)) {
+		t.Errorf("a job that has just ended was removed")
+	}
+	if p, err := r.c.Probe(t.Context()); err != nil || p.Refs[jobKey] != sha {
+		t.Errorf("probe after the cleaning = %+v, %v; want the host to still have %s", p.Refs, err, sha)
+	}
+}
+
+// cleaners lists the detached "__gc" processes of the runner under root.
+func cleaners(root string) []int {
+	cmdlines, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	var pids []int
+	for _, c := range cmdlines {
+		data, err := os.ReadFile(c)
+		if err != nil || !bytes.Contains(data, []byte(root)) || !bytes.Contains(data, []byte("\x00__gc\x00")) {
+			continue
+		}
+		if pid, err := strconv.Atoi(strings.Split(c, "/")[2]); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }

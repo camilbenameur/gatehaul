@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,13 +15,36 @@ import (
 )
 
 // UpOptions configures Up. Machine "" lets the backend pick the smallest one.
+// DevcontainerPath "" leaves the choice of the devcontainer.json to it.
 type UpOptions struct {
-	N       int
-	Machine string
-	Max     int
-	Yes     bool
-	DryRun  bool
-	JSON    bool
+	N                int
+	Machine          string
+	DevcontainerPath string
+	Max              int
+	Yes              bool
+	DryRun           bool
+	JSON             bool
+}
+
+// confirmed is the command that runs the same up without asking. It always
+// names the repository, which the caller may have chosen with --repo or -C from
+// a directory that belongs to another one.
+func (c *Controller) confirmed(o UpOptions) string {
+	args := []string{"-n", strconv.Itoa(o.N), "--yes"}
+	if c.Self.Repo == "" { // otherwise command repeats it
+		args = append([]string{"--repo", shellQuote(c.Repo)}, args...)
+	}
+	s := c.command("up", args...)
+	if o.Machine != "" {
+		s += " --machine " + shellQuote(o.Machine)
+	}
+	if o.DevcontainerPath != "" {
+		s += " --devcontainer-path " + shellQuote(o.DevcontainerPath)
+	}
+	if o.Max != DefaultMaxHosts {
+		s += fmt.Sprintf(" --max %d", o.Max)
+	}
+	return s
 }
 
 // CreatedHost is a host that Up created.
@@ -83,17 +107,10 @@ func (c *Controller) Up(ctx context.Context, o UpOptions) int {
 		return c.upDone(rep, o.JSON, "dry run: nothing was created")
 	}
 	if !o.Yes {
-		fix := fmt.Sprintf("gatehaul up -n %d --yes", o.N)
-		if o.Machine != "" {
-			fix += " --machine " + o.Machine
-		}
-		if o.Max != DefaultMaxHosts {
-			fix += fmt.Sprintf(" --max %d", o.Max)
-		}
 		if !c.IsTerminal() {
 			return c.fail(o.JSON, &out.Error{Code: out.CodeConfirmationNeeded,
 				Message: "creating codespaces uses your quota and needs a confirmation, but there is no terminal to ask on",
-				Fix:     fix, Exit: out.ExitInfra})
+				Fix:     c.confirmed(o), Exit: out.ExitInfra})
 		}
 		fmt.Fprintf(c.Stderr, "Create %d codespace(s)? [y/N] ", len(missing))
 		line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
@@ -104,7 +121,7 @@ func (c *Controller) Up(ctx context.Context, o UpOptions) int {
 			fmt.Fprintln(c.Stderr)
 			return c.fail(o.JSON, &out.Error{Code: out.CodeConfirmationNeeded,
 				Message: "no answer was given to the confirmation prompt, so nothing was created",
-				Fix:     fix, Exit: out.ExitInfra})
+				Fix:     c.confirmed(o), Exit: out.ExitInfra})
 		}
 		if a != "y" && a != "yes" {
 			fmt.Fprintln(c.Stderr, "not confirmed")
@@ -120,7 +137,7 @@ func (c *Controller) Up(ctx context.Context, o UpOptions) int {
 			return c.fail(o.JSON, interrupted())
 		}
 		return c.fail(o.JSON, &out.Error{Code: out.CodeLockBusy, Message: "another gatehaul up holds the lock: " + err.Error(),
-			Fix: fmt.Sprintf("wait for it to finish, then run: gatehaul up -n %d --yes", o.N), Exit: out.ExitInfra})
+			Fix: "wait for it to finish, then run: " + c.confirmed(o), Exit: out.ExitInfra})
 	}
 	defer func() { _ = release() }()
 
@@ -137,7 +154,7 @@ func (c *Controller) Up(ctx context.Context, o UpOptions) int {
 	rep.Existing, rep.ToCreate = existingNames(hosts), displayNames(missing)
 	for _, n := range missing {
 		h, err := c.Backend.Create(ctx, host.CreateOptions{
-			Num: n, Repo: c.Repo, Machine: o.Machine, IdleTimeout: DefaultIdleTimeout, Retention: DefaultRetention,
+			Num: n, Repo: c.Repo, Machine: o.Machine, DevcontainerPath: o.DevcontainerPath, IdleTimeout: DefaultIdleTimeout, Retention: DefaultRetention,
 		})
 		if err != nil {
 			return c.fail(o.JSON, asError(err, out.CodeCreateFailed, "check what exists with gh codespace list --repo "+c.Repo+", then run gatehaul up again"))
@@ -190,10 +207,6 @@ func planUp(hosts []host.Host, o UpOptions) ([]int, *out.Error) {
 			missing = append(missing, i)
 		case unusable(h) != nil:
 			return nil, unusable(h)
-		case h.State == host.NotFound:
-			return nil, &out.Error{Code: out.CodeHostState,
-				Message: fmt.Sprintf("%s is still listed as %q: it is being deleted", h.DisplayName, h.RawState),
-				Fix:     "wait a minute until gh codespace list no longer shows it, then run gatehaul up again", Exit: out.ExitInfra}
 		}
 	}
 	if total := len(have) + len(missing); len(missing) > 0 && total > o.Max {

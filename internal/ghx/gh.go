@@ -13,9 +13,9 @@ import (
 	"github.com/camilbenameur/gatehaul/internal/out"
 )
 
-// MinGHVersion is the oldest gh release gatehaul supports. Older releases used
-// a different transport for "gh codespace ssh".
-var MinGHVersion = Version{2, 40, 0}
+// MinGHVersion is the oldest gh release gatehaul supports: the first one where
+// "gh auth status" has --json, which ActiveAccount needs.
+var MinGHVersion = Version{2, 81, 0}
 
 // DisplayPrefix marks the codespaces that gatehaul may use. Their real names
 // are random and are rediscovered on every call (docs/SPEC.md §4).
@@ -185,12 +185,14 @@ func Classify(host, stderr string) (out.Code, string) {
 	switch {
 	case strings.Contains(s, "unknown flag") || strings.Contains(s, "unknown command"):
 		return out.CodeGHTooOld, "upgrade gh to " + MinGHVersion.String() + " or later: https://cli.github.com"
+	// Before the scope case: GitHub also answers 403 to a rate limit, and the
+	// URL that gh prints names codespaces.
+	case strings.Contains(s, "rate limit"):
+		return out.CodeRateLimited, "wait a minute, then retry"
 	case strings.Contains(s, "codespace") && (strings.Contains(s, "scope") || strings.Contains(s, "http 403")):
 		return out.CodeScopeMissing, "gh auth refresh -h " + host + " -s codespace"
 	case strings.Contains(s, "gh auth login") || strings.Contains(s, "not logged") || strings.Contains(s, "http 401") || strings.Contains(s, "bad credentials"):
 		return out.CodeNotLoggedIn, "gh auth login -h " + host
-	case strings.Contains(s, "rate limit"):
-		return out.CodeRateLimited, "wait a minute, then retry"
 	case strings.Contains(s, "could not resolve") || strings.Contains(s, "no such host") ||
 		strings.Contains(s, "dial tcp") || strings.Contains(s, "connection refused") || strings.Contains(s, "timeout"):
 		return out.CodeNetwork, "check the network connection to " + host + ", then retry"

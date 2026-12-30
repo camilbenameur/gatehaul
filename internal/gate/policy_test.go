@@ -15,7 +15,7 @@ func TestPolicyIsApprovedOnFirstUseThenGuarded(t *testing.T) {
 	if st, _, err := s.Check("o/r", p); err != nil || st != PolicyNew {
 		t.Fatalf("first use = %v, %v; want new", st, err)
 	}
-	if err := s.Approve("o/r", p, now); err != nil {
+	if err := s.Approve("o/r", p, now, ""); err != nil {
 		t.Fatal(err)
 	}
 	if st, a, err := s.Check("o/r", p); err != nil || st != PolicySame || a.ApprovedAt != "2026-11-18T09:00:00Z" {
@@ -40,6 +40,76 @@ func TestPolicyIsApprovedOnFirstUseThenGuarded(t *testing.T) {
 	}
 }
 
+// An approval that an older version stored: the parser of a default command
+// typed by hand was "auto", and there was no first_use.
+func TestPolicyApprovedAsAutoIsTheDetectedOne(t *testing.T) {
+	now := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	for _, parser := range []string{ParserGoTestJSON, ParserJUnit} {
+		s := Policies{Dir: t.TempDir()}
+		cmd := DefaultCommand(parser)
+		if err := s.Approve("o/r", Policy{Parser: ParserAuto, Command: cmd}, now, ""); err != nil {
+			t.Fatal(err)
+		}
+		if st, _, err := s.Check("o/r", Policy{Parser: ParserOf(ParserAuto, cmd), Command: cmd}); err != nil || st != PolicySame {
+			t.Errorf("%s: %v, %v; want the same policy", cmd, st, err)
+		}
+		if st, _, err := s.Check("o/r", Policy{Parser: ParserAuto, Command: cmd + " -k one"}); err != nil || st != PolicyChanged {
+			t.Errorf("another command: %v, %v; want a changed policy", st, err)
+		}
+	}
+	if p := ParserOf(ParserAuto, "make test"); p != ParserAuto {
+		t.Errorf("ParserOf(auto, make test) = %q", p)
+	}
+	if p := ParserOf(ParserJUnit, DefaultCommand(ParserGoTestJSON)); p != ParserJUnit {
+		t.Errorf("an explicit parser became %q", p)
+	}
+}
+
+func TestPolicyIsWithdrawnOnlyByTheJobThatWasFirst(t *testing.T) {
+	p := Policy{Parser: ParserAuto, Command: "make test", Dir: "api"}
+	now := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	other := Policy{Parser: ParserAuto, Command: "make check", Dir: "api"}
+	for _, c := range []struct {
+		name, firstUse, confirmed, nonce string
+		want                             bool
+	}{
+		{"the first job", "aa", "", "aa", true},
+		{"another job", "aa", "", "bb", false},
+		{"approved by a person", "", "", "aa", false},
+		{"approved by a person, a job without a nonce", "", "", "", false},
+		{"confirmed since", "aa", p.Fingerprint(), "aa", false},
+		{"another gate was confirmed", "aa", other.Fingerprint(), "aa", true},
+	} {
+		s := Policies{Dir: t.TempDir()}
+		if err := s.Approve("o/r", p, now, c.firstUse); err != nil {
+			t.Fatal(err)
+		}
+		if c.confirmed != "" {
+			if err := s.Confirm("o/r", p.Dir, c.confirmed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := s.Withdraw("o/r", p.Dir, c.nonce)
+		if err != nil || got != c.want {
+			t.Errorf("%s: withdrawn = %v, %v; want %v", c.name, got, err, c.want)
+		}
+		want := PolicySame
+		if c.want {
+			want = PolicyNew
+		}
+		if st, _, err := s.Check("o/r", p); err != nil || st != want {
+			t.Errorf("%s: status %v, %v; want %v", c.name, st, err, want)
+		}
+	}
+	s := Policies{Dir: t.TempDir()}
+	if got, err := s.Withdraw("o/r", "", "aa"); got || err != nil {
+		t.Errorf("nothing approved: %v, %v", got, err)
+	}
+	if err := s.Confirm("o/r", "", p.Fingerprint()); err != nil {
+		t.Errorf("nothing approved: %v", err)
+	}
+}
+
 func TestPolicyFingerprintCoversEveryField(t *testing.T) {
 	base := Policy{Parser: ParserJUnit, Command: "pytest", Dir: "x"}
 	seen := map[string]bool{base.Fingerprint(): true}
@@ -58,7 +128,7 @@ func TestPolicyFingerprintCoversEveryField(t *testing.T) {
 func TestPolicyUnreadableFileIsAnErrorNotAFirstUse(t *testing.T) {
 	s := Policies{Dir: t.TempDir()}
 	p := Policy{Parser: ParserJUnit, Command: "pytest"}
-	if err := s.Approve("o/r", p, time.Now()); err != nil {
+	if err := s.Approve("o/r", p, time.Now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(s.path("o/r", ""), []byte("{"), 0o600); err != nil {

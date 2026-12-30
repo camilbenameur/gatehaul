@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/camilbenameur/gatehaul/internal/host"
@@ -56,7 +55,7 @@ func (c *Controller) Cancel(ctx context.Context, o CancelOptions) int {
 	if e := c.checkRepo(d); e != nil {
 		return c.fail(o.JSON, e)
 	}
-	r := c.cachedResult(d)
+	r := c.cachedResult(d).reopened()
 	note := ""
 	if r.done {
 		note = fmt.Sprintf("it was already %s: nothing to cancel", r.state)
@@ -114,7 +113,7 @@ func (c *Controller) cancelTarget(ctx context.Context, o CancelOptions) (job.Dis
 // cachedResult is what this machine already knows of d: the saved status when
 // it is a terminal one, else a queued job.
 func (c *Controller) cachedResult(d job.Dispatch) *jobResult {
-	r := &jobResult{d: d, state: job.Queued, status: runner.JobStatus{ID: d.ID, State: string(job.Queued), HostID: d.HostID, SHA: d.SHA}}
+	r := queuedResult(d)
 	if st, ok, err := c.Cache.LoadStatus(d.ID); err == nil && ok {
 		if s, perr := job.Parse(st.State); perr == nil {
 			r.status, r.state, r.done = st, s, s.Terminal()
@@ -124,6 +123,25 @@ func (c *Controller) cachedResult(d job.Dispatch) *jobResult {
 		}
 	}
 	return r
+}
+
+// queuedResult is a job nothing is known of but its dispatch.
+func queuedResult(d job.Dispatch) *jobResult {
+	return &jobResult{d: d, state: job.Queued, status: runner.JobStatus{ID: d.ID, State: string(job.Queued), HostID: d.HostID, SHA: d.SHA}}
+}
+
+// reopened is r for a command that looks its host up again. A job recorded lost
+// only because a list of codespaces did not show its host is pending again:
+// such a list proves little, that of another account is empty. Until the host
+// answers, lost stays the last state known of it.
+func (r *jobResult) reopened() *jobResult {
+	if !job.LostByList(r.status) {
+		return r
+	}
+	n := queuedResult(r.d)
+	n.askAgain, n.state, n.status.State = true, job.Lost, string(job.Lost)
+	n.status.Reason = "recorded lost while " + r.d.Host + " was not listed, and not confirmed by the host"
+	return n
 }
 
 // cancelOn asks host h to cancel r and records what it answers in r and in the
@@ -137,7 +155,10 @@ func (c *Controller) cancelOn(ctx context.Context, h host.Host, r *jobResult) *o
 	case ctx.Err() != nil:
 		return interrupted()
 	case remoteCode(err) == runner.ErrCodeUnknownJob:
-		return c.unknownJob(ctx, h, []*jobResult{r})
+		if e := c.unknownJob(ctx, h, r); e != nil {
+			return e
+		}
+		return r.err
 	case isOutcomeUnknown(err), errors.Is(err, context.DeadlineExceeded):
 		return &out.Error{Code: out.CodeOutcomeUnknown, ID: r.d.ID,
 			Message: fmt.Sprintf("the answer of %s was lost: job %s may or may not be cancelled", h.DisplayName, r.d.ID),
@@ -171,6 +192,21 @@ func (c *Controller) cancelReport(r *jobResult, cancelled bool, note string, asJ
 		rep.Exit, rep.Next = out.ExitRunning, c.command("cancel", r.d.ID)
 		rep.Note = "the host did not stop the job in time; it is still " + string(r.state)
 	case r.state == job.Cancelled:
+	case r.code == out.CodeHostGone, r.code == out.CodeHostReplaced:
+		// The job died with its host. Its next command starts it again, which
+		// is not what someone who cancels it wants.
+	case r.state == job.Succeeded && r.d.Gate != nil:
+		// The command succeeding says nothing of the gate. Only read, as status
+		// does.
+		var v GateReport
+		switch ok, err := c.Cache.LoadVerdict(r.d.ID, &v); {
+		case err != nil || !ok:
+			rep.Next = c.command("wait", r.d.ID)
+			rep.Note += "; the gate has no verdict yet: it is not green"
+		case v.Exit != out.ExitOK:
+			rep.Next, rep.Code = c.command("log", r.d.ID), string(v.Code)
+			rep.Note += "; the gate is not green"
+		}
 	default:
 		rep.Next = r.next(c.Self)
 	}
@@ -186,14 +222,10 @@ func (c *Controller) cancelReport(r *jobResult, cancelled bool, note string, asJ
 
 func writeCancelText(w io.Writer, rep CancelReport) {
 	fmt.Fprintf(w, "job=%s state=%s host=%s\n", rep.ID, rep.State, rep.Host)
-	var f []string
-	for _, kv := range [][2]string{{"kind", rep.FailureKind}, {"stage", rep.Stage}, {"code", rep.Code}, {"reason", rep.Reason}} {
-		if kv[1] != "" && rep.State != string(job.Succeeded) {
-			f = append(f, kv[0]+"="+kv[1])
-		}
-	}
-	if len(f) > 0 {
-		fmt.Fprintf(w, "# %s\n", strings.Join(f, " "))
+	if rep.State != string(job.Succeeded) {
+		writeDiagnostic(w, rep.FailureKind, rep.Stage, rep.Code, rep.Reason)
+	} else {
+		writeDiagnostic(w, "", "", rep.Code, "")
 	}
 	if rep.Note != "" && rep.Note != rep.Reason {
 		fmt.Fprintf(w, "# %s\n", rep.Note)

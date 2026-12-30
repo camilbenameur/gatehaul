@@ -7,7 +7,8 @@ import (
 	"github.com/camilbenameur/gatehaul/internal/out"
 )
 
-// State is the state of a job. Terminal states are never rewritten.
+// State is the state of a job. Terminal states are never rewritten, save a lost
+// deduced from a list of codespaces (LostByList).
 type State string
 
 const (

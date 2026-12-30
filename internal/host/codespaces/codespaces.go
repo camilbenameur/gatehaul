@@ -4,6 +4,7 @@
 package codespaces
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -123,6 +124,20 @@ func (b *Backend) Discover(ctx context.Context) ([]host.Host, error) {
 	if err != nil {
 		return nil, b.failure(ctx, "codespace list", err)
 	}
+	hosts, e := Hosts(list)
+	if e != nil {
+		return nil, e
+	}
+
+	b.mu.Lock()
+	b.cache, b.cachedAt, b.cached = append([]host.Host(nil), hosts...), b.Clock.Now(), true
+	b.mu.Unlock()
+	return hosts, nil
+}
+
+// Hosts are the codespaces of list that gatehaul may use: those whose display
+// name is gatehaul-<n>, ordered by n. Two with the same number are an error.
+func Hosts(list []ghx.Codespace) ([]host.Host, *out.Error) {
 	hosts := make([]host.Host, 0, len(list))
 	byNum := map[int]string{}
 	for _, c := range list {
@@ -154,10 +169,6 @@ func (b *Backend) Discover(ctx context.Context) ([]host.Host, error) {
 		})
 	}
 	sort.SliceStable(hosts, func(i, j int) bool { return hosts[i].Num < hosts[j].Num })
-
-	b.mu.Lock()
-	b.cache, b.cachedAt, b.cached = append([]host.Host(nil), hosts...), b.Clock.Now(), true
-	b.mu.Unlock()
 	return hosts, nil
 }
 
@@ -182,15 +193,30 @@ func (b *Backend) Create(ctx context.Context, o host.CreateOptions) (host.Host, 
 		}
 	}
 	display := host.DisplayName(o.Num)
-	res, err := b.gh(ctx, "codespace create", []string{
+	argv := []string{
 		"gh", "codespace", "create", "-R", repo, "-b", branch, "-m", machine, "-d", display,
 		"--idle-timeout", FormatDuration(o.IdleTimeout),
 		"--retention-period", FormatDuration(o.Retention),
 		"--default-permissions",
-	}, createTimeout)
+	}
+	if o.DevcontainerPath != "" {
+		argv = append(argv, "--devcontainer-path", o.DevcontainerPath)
+	}
+	res, err := b.gh(ctx, "codespace create", argv, createTimeout)
 	b.Invalidate()
 	if err != nil {
 		var oe *out.Error
+		if errors.As(err, &oe) && bytes.Contains(res.Stderr, []byte("failed to prompt")) {
+			// Everything else gh could ask is in argv. The line about the
+			// prompt is not always the first one, which is all err quotes.
+			return host.Host{}, &out.Error{
+				Code:    out.CodeCreateFailed,
+				Message: "gh asks which devcontainer.json to use: " + repo + " has several, or one that is not at a default path",
+				Fix: "run gatehaul up again with --devcontainer-path PATH; list the paths: gh api repos/" + repo +
+					"/codespaces/devcontainers --jq '.devcontainers[].path'",
+				Exit: out.ExitInfra,
+			}
+		}
 		if errors.As(err, &oe) && oe.Code == out.CodeNetwork {
 			// The request may have reached GitHub before the connection or the
 			// clock gave out: the codespace may exist, and creating it again

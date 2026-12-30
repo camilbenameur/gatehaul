@@ -52,7 +52,9 @@ func newE2E(t *testing.T) *e2eEnv {
 	}
 	git("add", "f.txt")
 	git("commit", "-q", "-m", "first")
-	return &e2eEnv{t: t, repo: repo, cache: t.TempDir(), backend: fake.New(t.TempDir(), 1)}
+	e := &e2eEnv{t: t, repo: repo, cache: t.TempDir(), backend: fake.New(t.TempDir(), 1)}
+	e.backend.SetEnv("GOCACHE=" + t.TempDir()) // a gate expires the test results of this cache
+	return e
 }
 
 // controller builds a fresh controller over the same cache and backend.
