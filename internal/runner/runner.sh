@@ -1226,6 +1226,7 @@ collect() {
     rm -rf -- "$d"
     if [ -d "$REPO" ]; then
       gitw -C "$REPO" update-ref -d "refs/gatehaul-jobs/$id" >/dev/null 2>&1 || true
+      gitw -C "$REPO" update-ref -d "refs/gatehaul-trees/$id" >/dev/null 2>&1 || true
     fi
     REMOVED=$((REMOVED + 1))
   done < <(find "$JOBS" -mindepth 2 -maxdepth 2 -name exit.json -mmin "+$(($1 * 1440))" 2>/dev/null || true)
@@ -1297,6 +1298,7 @@ job_exit() {
   fi
   if [ -d "$REPO" ]; then
     gitw -C "$REPO" update-ref -d "refs/gatehaul-jobs/$JID" >/dev/null 2>&1 || true
+    gitw -C "$REPO" update-ref -d "refs/gatehaul-trees/$JID" >/dev/null 2>&1 || true
   fi
   rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock"
 }
@@ -1460,6 +1462,11 @@ record_tree() {
   patch_git ls-tree -r -z "$JSHA" | { grep -z '^160000 ' || true; } | patch_git update-index -z --index-info || return 1
   BASE_TREE=$(patch_git write-tree) || return 1
   BASE_SUM=$(sha256sum <"$JD/patch.idx") || return 1
+  # A file that is not normalised has a blob that only this tree references: a
+  # command that prunes the repository must not take it away.
+  if [ "$BASE_TREE" != "$(patch_git rev-parse --verify --quiet "$JSHA^{tree}")" ]; then
+    gitw -C "$REPO" update-ref "refs/gatehaul-trees/$JID" "$BASE_TREE" || return 1
+  fi
 }
 
 # restore_index: the command may have flagged files in the private index, which

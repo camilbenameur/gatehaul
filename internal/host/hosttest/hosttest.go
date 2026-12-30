@@ -95,6 +95,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"gen_patch_failure_has_a_reason", scenarioGenPatchReason},
 		{"gen_patch_leaves_out_files_that_are_not_normalised", scenarioGenNotNormalised},
 		{"gen_patch_after_the_runner_index_was_flagged", scenarioGenIndexFlagged},
+		{"gen_patch_after_the_command_pruned_the_repository", scenarioGenPruned},
 		{"refused_bundle_has_a_reason", scenarioRefusedBundle},
 		{"job_of_a_submit_still_at_work_is_queued", scenarioSubmitting},
 		{"full_disk_does_not_block_the_host", scenarioFullDisk},
@@ -1827,22 +1828,44 @@ func scenarioFullDiskNewHost(t *testing.T, b host.Backend) {
 	wantRemote(t, err, runner.ErrCodeDiskFull)
 }
 
+// commitRaw commits the files as they are, which "git add" would not do under
+// these attributes.
+func (r *rig) commitRaw(attributes string, files map[string]string) string {
+	r.t.Helper()
+	r.commit(".gitattributes", attributes)
+	for name, content := range files {
+		file := filepath.Join(r.t.TempDir(), "raw")
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			r.t.Fatal(err)
+		}
+		git(r.t, r.repo, "update-index", "--add", "--cacheinfo", "100644,"+git(r.t, r.repo, "hash-object", "-w", "--no-filters", file)+","+name)
+	}
+	git(r.t, r.repo, "commit", "-q", "-m", "add the files as they are")
+	return git(r.t, r.repo, "rev-parse", "HEAD")
+}
+
+// scenarioGenPruned: the recorded content of a file that is not normalised is
+// referenced by no commit. A command that prunes does not take it away.
+func scenarioGenPruned(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	sha := r.commitRaw("*.bat text eol=crlf\n", map[string]string{"w.bat": "echo w\r\n"})
+	req := r.genReq(`git gc --prune=now -q; printf 'new\n' > c.txt`, sha)
+	r.submit(req)
+	st := r.waitDone(req.ID)
+	wantState(t, st, "succeeded")
+	patch := string(r.patchBytes(st))
+	wantContains(t, "patch", patch, "c.txt")
+	if strings.Contains(patch, "w.bat") || st.TreeDirty {
+		t.Errorf("tree_dirty_after %v, patch = %q; want c.txt only", st.TreeDirty, patch)
+	}
+}
+
 // scenarioGenNotNormalised: a file stored with CRLF under "eol=crlf" differs
 // from its commit as soon as it is checked out. The patch holds it only when the
 // command changed it, and applies to the commit.
 func scenarioGenNotNormalised(t *testing.T, b host.Backend) {
 	r := newRig(t, b)
-	r.commit(".gitattributes", "*.bat text eol=crlf\n")
-	for name, content := range map[string]string{"w.bat": "echo w\r\n", "v.bat": "echo v\r\n", "[w].bat": "echo w\r\n"} {
-		// Not with "git add", which would normalise it.
-		file := filepath.Join(t.TempDir(), "script")
-		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		git(t, r.repo, "update-index", "--add", "--cacheinfo", "100644,"+git(t, r.repo, "hash-object", "-w", "--no-filters", file)+","+name)
-	}
-	git(t, r.repo, "commit", "-q", "-m", "add the scripts")
-	sha := git(t, r.repo, "rev-parse", "HEAD")
+	sha := r.commitRaw("*.bat text eol=crlf\n", map[string]string{"w.bat": "echo w\r\n", "v.bat": "echo v\r\n", "[w].bat": "echo w\r\n"})
 	req := r.genReq(`printf 'new\n' > c.txt; printf 'more\r\n' >> v.bat`, sha)
 	r.submit(req)
 	st := r.waitDone(req.ID)
