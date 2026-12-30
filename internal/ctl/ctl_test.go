@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -579,7 +580,7 @@ func TestUpWithoutTerminalAndWithoutYes(t *testing.T) {
 	}
 	var v struct{ Code, Fix string }
 	decode(t, e.stderr, &v)
-	if v.Code != "confirmation_required" || v.Fix != "gatehaul up -n 2 --yes" {
+	if v.Code != "confirmation_required" || v.Fix != "gatehaul up --repo o/r -n 2 --yes" {
 		t.Fatalf("error %+v", v)
 	}
 	if len(e.be.created) != 0 {
@@ -595,7 +596,7 @@ func TestUpKeepsTheDevcontainerPath(t *testing.T) {
 	}
 	var v struct{ Fix string }
 	decode(t, e.stderr, &v)
-	if v.Fix != "gatehaul up -n 1 --yes --machine basicLinux32gb --devcontainer-path '.devcontainer/my api/devcontainer.json' --max 3" {
+	if v.Fix != "gatehaul up --repo o/r -n 1 --yes --machine basicLinux32gb --devcontainer-path '.devcontainer/my api/devcontainer.json' --max 3" {
 		t.Errorf("fix = %q", v.Fix)
 	}
 
@@ -605,6 +606,35 @@ func TestUpKeepsTheDevcontainerPath(t *testing.T) {
 	}
 	if got := e.be.created[0].DevcontainerPath; got != o.DevcontainerPath {
 		t.Errorf("devcontainer path = %q, want %q", got, o.DevcontainerPath)
+	}
+}
+
+// The repository may come from --repo or -C: a suggested command without it
+// would create a codespace for the repository of the current directory.
+func TestUpSuggestsTheSameRepositoryAndBinary(t *testing.T) {
+	const want = "/opt/gatehaul up --repo other/project -n 1 --yes"
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, code, fix string
+		yes             bool
+	}{
+		{"no terminal", "confirmation_required", want, false},
+		{"lock busy", "lock_busy", "wait for it to finish, then run: " + want, true},
+	} {
+		e := newEnv(t)
+		e.c.Repo, e.c.Self = "other/project", "/opt/gatehaul"
+		e.c.Cache = job.NewCache(notADir) // the lock cannot be taken under a file
+		if code := e.c.Up(context.Background(), UpOptions{N: 1, Max: 2, Yes: c.yes, JSON: true}); code != out.ExitInfra {
+			t.Fatalf("%s: exit %d, want 5", c.name, code)
+		}
+		var v struct{ Code, Fix string }
+		decode(t, e.stderr, &v)
+		if v.Code != c.code || v.Fix != c.fix {
+			t.Errorf("%s: code %q, fix %q, want %q, %q", c.name, v.Code, v.Fix, c.code, c.fix)
+		}
 	}
 }
 

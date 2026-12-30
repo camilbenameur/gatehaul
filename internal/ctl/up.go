@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,9 +26,11 @@ type UpOptions struct {
 	JSON             bool
 }
 
-// confirmed is the command that runs the same up without asking.
-func (o UpOptions) confirmed() string {
-	s := fmt.Sprintf("gatehaul up -n %d --yes", o.N)
+// confirmed is the command that runs the same up without asking. It names the
+// repository, which the caller may have chosen with --repo or -C from a
+// directory that belongs to another one.
+func (c *Controller) confirmed(o UpOptions) string {
+	s := c.command("up", "--repo", shellQuote(c.Repo), "-n", strconv.Itoa(o.N), "--yes")
 	if o.Machine != "" {
 		s += " --machine " + shellQuote(o.Machine)
 	}
@@ -103,7 +106,7 @@ func (c *Controller) Up(ctx context.Context, o UpOptions) int {
 		if !c.IsTerminal() {
 			return c.fail(o.JSON, &out.Error{Code: out.CodeConfirmationNeeded,
 				Message: "creating codespaces uses your quota and needs a confirmation, but there is no terminal to ask on",
-				Fix:     o.confirmed(), Exit: out.ExitInfra})
+				Fix:     c.confirmed(o), Exit: out.ExitInfra})
 		}
 		fmt.Fprintf(c.Stderr, "Create %d codespace(s)? [y/N] ", len(missing))
 		line, _ := bufio.NewReader(c.Stdin).ReadString('\n')
@@ -114,7 +117,7 @@ func (c *Controller) Up(ctx context.Context, o UpOptions) int {
 			fmt.Fprintln(c.Stderr)
 			return c.fail(o.JSON, &out.Error{Code: out.CodeConfirmationNeeded,
 				Message: "no answer was given to the confirmation prompt, so nothing was created",
-				Fix:     o.confirmed(), Exit: out.ExitInfra})
+				Fix:     c.confirmed(o), Exit: out.ExitInfra})
 		}
 		if a != "y" && a != "yes" {
 			fmt.Fprintln(c.Stderr, "not confirmed")
@@ -130,7 +133,7 @@ func (c *Controller) Up(ctx context.Context, o UpOptions) int {
 			return c.fail(o.JSON, interrupted())
 		}
 		return c.fail(o.JSON, &out.Error{Code: out.CodeLockBusy, Message: "another gatehaul up holds the lock: " + err.Error(),
-			Fix: "wait for it to finish, then run: " + o.confirmed(), Exit: out.ExitInfra})
+			Fix: "wait for it to finish, then run: " + c.confirmed(o), Exit: out.ExitInfra})
 	}
 	defer func() { _ = release() }()
 

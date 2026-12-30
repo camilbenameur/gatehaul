@@ -91,7 +91,7 @@ func TestUpWithoutAnAnswerIsNotASuccess(t *testing.T) {
 	}
 	var v struct{ Code, Fix string }
 	jsonAfterNoise(t, e.stderr, &v)
-	if v.Code != "confirmation_required" || v.Fix != "gatehaul up -n 1 --yes" {
+	if v.Code != "confirmation_required" || v.Fix != "gatehaul up --repo o/r -n 1 --yes" {
 		t.Fatalf("error %+v", v)
 	}
 	if len(e.be.created) != 0 {
