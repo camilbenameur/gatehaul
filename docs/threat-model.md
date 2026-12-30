@@ -41,8 +41,13 @@ their own machine.
   computes it against the verified commit; the controller checks its sha256,
   then the diff of trees: symlinks, submodules, `.git` in any spelling,
   `..`, absolute paths, Windows 8.3 names, case collisions, LFS
-  pointers, size and file-count bombs. Workflows, git hooks and `gatehaul.toml`
-  are refused unless `--allow-sensitive` is given by the user. The patch is
+  pointers, size and file-count bombs. Files under `.github/workflows/` and
+  `.github/actions/`, git hooks and their configuration, `.claude/` and
+  `.codex/` files and `gatehaul.toml` are refused unless `--allow-sensitive`
+  is given by the user. Other files that a tool can run, such as `Makefile`,
+  `package.json`, `.envrc` or editor settings, are only listed. A script that
+  a hook or a `Makefile` calls, or a CI action kept outside `.github/actions/`,
+  may not be listed at all: read the diff before using them. The patch is
   applied only when the working tree is still at the commit that was sent, in
   one transaction, and never twice.
 - **No token in the job.** The job's environment has no token variable, no

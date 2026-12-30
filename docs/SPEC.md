@@ -179,14 +179,16 @@ The patch comes from a host that runs code written by an agent: it is **hostile 
 2. Before any call to git, the `GIT binary patch` sections are read: the declared size of a `literal` and the resulting size of a `delta` (read from the zlib header, without decompressing everything) are compared to the caps, so that a patch of a few bytes cannot make git balloon to several GiB.
 3. The patch is applied to a **temporary index** (`GIT_INDEX_FILE`) and a **temporary object directory** (`GIT_OBJECT_DIRECTORY`, with the repository's objects read-only through `GIT_ALTERNATE_OBJECT_DIRECTORIES`): `read-tree <base>`, `apply --cached --binary`, `write-tree`. Nothing is written to the user's repository.
 4. The result is read with `git diff-tree -r -z --raw --no-renames <base> <new tree>`, then each entry is validated:
-   - modes limited to `100644` and `100755`: symbolic links and submodules refused;
+   - modes limited to `100644` and `100755`: symbolic links and submodules refused, and so is a change that deletes or replaces one already tracked;
    - relative paths, with no NUL, control character, backslash, `:`, `..` component, drive prefix, or trailing dot or space;
    - `.git` component refused regardless of case, of characters ignored by HFS+, and of NTFS aliases (`git~1`, `::$DATA` stream);
    - **Windows 8.3 aliases** refused in any component (`WORKFL~1`, `GATEHA~1.TOM`);
    - Unicode case collisions and file/directory conflicts refused, by querying git directory by directory rather than listing the whole tree;
    - LFS pointers refused; caps per file (16 MiB), in total (64 MiB) and in number of files (2000), applied to new blobs only;
    - binary file detected by a NUL byte in the first 8000 bytes (flagged, not refused).
-5. **Sensitive paths**, compared in normalised form (case folded, ignorable characters removed): `gatehaul.toml`, `.claude/**`, `.codex/**`, `CLAUDE.md`, `AGENTS.md`, `.github/workflows/**`, `.githooks/**`, `.husky/**`, `Makefile`, `package.json`, `*.sh`, `.envrc`, `.gitattributes`, `.gitmodules`. They are listed in `sensitive_paths`. `gatehaul.toml`, workflows and hooks are **refused** without `--allow-sensitive`.
+5. **Sensitive paths**, compared in normalised form (case folded, ignorable characters removed). Two levels, both listed in `sensitive_paths`:
+   - **refused** without `--allow-sensitive`, because something on the laptop or in CI can run them before anyone reads the diff: `gatehaul.toml`, `.claude/**`, `.codex/**`, `.github/workflows/**`, `.github/actions/**`, `.githooks/**`, `.husky/**`, `.pre-commit-config.yaml`, the lefthook files (`lefthook.*` and `lefthook-local.*` in yml, yaml, toml, json or jsonc, and any name that starts with `.lefthook`) and the directory of the work tree that the clone's `core.hooksPath` names (when git cannot resolve that setting, nothing is applied: exit 5);
+   - **listed only**: `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.vscode/**`, `.cursor/**`, `.devcontainer/**`, `Makefile`, `package.json`, `*.sh`, `.envrc`, `.gitattributes`, `.gitmodules`.
 6. All problems are listed, never only the first. A refused patch exits with code 6, `patch_refused` and the list; nothing is applied.
 
 **Application:**

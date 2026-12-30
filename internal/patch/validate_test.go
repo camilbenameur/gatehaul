@@ -76,8 +76,29 @@ func TestSensitivity(t *testing.T) {
 		{".github/CODEOWNERS", false, false},
 		{".githooks/pre-commit", true, true},
 		{".husky/pre-push", true, true},
-		{".claude/settings.json", true, false},
-		{".codex/config.toml", true, false},
+		{".claude/settings.json", true, true},
+		{"sub/.Claude/settings.local.json", true, true},
+		{".codex/config.toml", true, true},
+		{".pre-commit-config.yaml", true, true},
+		{"sub/.Pre-Commit-Config.YAML", true, true},
+		{"lefthook.yml", true, true},
+		{"lefthook.yaml", true, true},
+		{"lefthook-local.toml", true, true},
+		{".config/lefthook.json", true, true},
+		{".lefthook.yml", true, true},
+		{".lefthook/pre-commit/check", true, true},
+		{".github/actions/setup/action.yml", true, true},
+		{".mcp.json", true, false},
+		{".vscode/tasks.json", true, false},
+		{".cursor/rules/a.mdc", true, false},
+		{".devcontainer/devcontainer.json", true, false},
+		{"docs/lefthook.md", false, false},
+		{"pkg/lefthook.go", false, false},
+		{".claude-plugin/plugin.json", false, false},
+		{".github/actions-notes.md", false, false},
+		// An action kept elsewhere is not recognised, and the docs say so.
+		{"action.yml", false, false},
+		{"actions/setup/action.yml", false, false},
 		{"CLAUDE.md", true, false},
 		{"sub/agents.md", true, false},
 		{"Makefile", true, false},
@@ -99,6 +120,25 @@ func TestSensitivity(t *testing.T) {
 		sensitive, refused := sensitivity(tt.path)
 		if sensitive != tt.sensitive || refused != tt.refused {
 			t.Errorf("sensitivity(%q) = %v, %v; want %v, %v", tt.path, sensitive, refused, tt.sensitive, tt.refused)
+		}
+	}
+}
+
+func TestInHooksDir(t *testing.T) {
+	tests := []struct {
+		path, dir string
+		want      bool
+	}{
+		{"tools/hooks/pre-commit", "", false},
+		{"tools/hooks/pre-commit", "tools/hooks", true},
+		{"Tools/Hooks/pre-commit", "tools/hooks", true},
+		{"tools/hooks-doc.md", "tools/hooks", false},
+		{"pre-commit", ".", true},
+		{"src/main.go", ".", false},
+	}
+	for _, tt := range tests {
+		if got := inHooksDir(tt.path, tt.dir); got != tt.want {
+			t.Errorf("inHooksDir(%q, %q) = %v, want %v", tt.path, tt.dir, got, tt.want)
 		}
 	}
 }

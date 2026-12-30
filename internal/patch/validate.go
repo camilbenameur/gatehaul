@@ -160,27 +160,64 @@ func sensitivity(p string) (sensitive, refused bool) {
 	name := parts[len(parts)-1]
 	dirs := parts[:len(parts)-1]
 	switch name {
-	case "gatehaul.toml":
+	case "gatehaul.toml", ".pre-commit-config.yaml":
 		return true, true
-	case "claude.md", "agents.md", "makefile", "package.json", ".envrc", ".gitattributes", ".gitmodules":
+	case "claude.md", "agents.md", "makefile", "package.json", ".envrc", ".gitattributes", ".gitmodules", ".mcp.json":
 		sensitive = true
+	}
+	if isLefthookConfig(name) {
+		return true, true
 	}
 	if strings.HasSuffix(name, ".sh") {
 		sensitive = true
 	}
 	for i, d := range dirs {
-		switch d {
-		case ".claude", ".codex":
-			sensitive = true
-		case ".githooks", ".husky":
+		if strings.HasPrefix(d, ".lefthook") {
 			return true, true
+		}
+		switch d {
+		case ".claude", ".codex", ".githooks", ".husky":
+			return true, true
+		case ".vscode", ".cursor", ".devcontainer":
+			sensitive = true
 		case ".github":
-			if i+1 < len(dirs) && dirs[i+1] == "workflows" {
+			if i+1 < len(dirs) && (dirs[i+1] == "workflows" || dirs[i+1] == "actions") {
 				return true, true
 			}
 		}
 	}
 	return sensitive, false
+}
+
+// isLefthookConfig reports whether a normalised file name is one that lefthook
+// reads its hooks from: any name that starts with ".lefthook", or
+// "lefthook[-local]" with one of its configuration formats.
+func isLefthookConfig(name string) bool {
+	if strings.HasPrefix(name, ".lefthook") {
+		return true
+	}
+	stem, ext, _ := strings.Cut(name, ".")
+	if stem != "lefthook" && stem != "lefthook-local" {
+		return false
+	}
+	switch ext {
+	case "yml", "yaml", "toml", "json", "jsonc":
+		return true
+	}
+	return false
+}
+
+// inHooksDir reports whether p is in the directory that the clone's
+// core.hooksPath names. dir is what hooksDir returned: "" for none, "." for
+// the root of the work tree, where only the files at the top can be hooks.
+func inHooksDir(p, dir string) bool {
+	switch dir {
+	case "":
+		return false
+	case ".":
+		return !strings.Contains(p, "/")
+	}
+	return strings.HasPrefix(normName(p), dir+"/")
 }
 
 // foldRune maps a rune to the smallest rune of its case-folding orbit, so

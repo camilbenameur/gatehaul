@@ -221,7 +221,11 @@ func Check(ctx context.Context, r ghx.Runner, dir, base string, data []byte, wan
 	if err != nil {
 		return Report{}, err
 	}
-	if err := validate(ctx, g, entries, tree, o, &rep); err != nil {
+	hooks, err := hooksDir(ctx, r, top)
+	if err != nil {
+		return Report{}, err
+	}
+	if err := validate(ctx, g, entries, tree, hooks, o, &rep); err != nil {
 		return Report{}, err
 	}
 	return rep, nil
@@ -311,7 +315,7 @@ func isRegular(mode string) bool { return mode == modeFile || mode == modeExec }
 
 // validate fills rep from the changes between the base tree and the new tree.
 // It records every problem it finds and returns an error only when git fails.
-func validate(ctx context.Context, g gitCmd, entries []entry, tree string, o Options, rep *Report) error {
+func validate(ctx context.Context, g gitCmd, entries []entry, tree, hooks string, o Options, rep *Report) error {
 	var col collector
 	if len(entries) > o.MaxFiles {
 		col.add("", ReasonTooManyFiles, fmt.Sprintf("%d files changed, the limit is %d", len(entries), o.MaxFiles))
@@ -350,11 +354,18 @@ func validate(ctx context.Context, g gitCmd, entries []entry, tree string, o Opt
 		default:
 			col.add(e.path, ReasonBadMode, "mode "+oneLine([]byte(f.NewMode)))
 		}
+		if f.OldMode == modeSymlink && f.NewMode != modeSymlink {
+			col.add(e.path, ReasonSymlink, "replaces or removes a symbolic link")
+		}
 		if f.OldMode == modeGitlink && f.NewMode != modeGitlink {
 			col.add(e.path, ReasonSubmodule, "replaces or removes a submodule")
 		}
 
-		if sensitive, refused := sensitivity(e.path); sensitive {
+		sensitive, refused := sensitivity(e.path)
+		if inHooksDir(e.path, hooks) {
+			sensitive, refused = true, true
+		}
+		if sensitive {
 			f.Sensitive = true
 			rep.Sensitive = append(rep.Sensitive, e.path)
 			if refused && !o.AllowSensitive {

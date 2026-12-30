@@ -242,6 +242,85 @@ func TestGenTextListsOneLinePerRefusedPath(t *testing.T) {
 	}
 }
 
+func TestGenRefusesToDeleteATrackedSymlink(t *testing.T) {
+	e := newGenEnv(t)
+	noLink := e.sha
+	// The link is committed through the index, because Windows may not be able
+	// to create it in the working tree.
+	target := t.TempDir()
+	putFile(t, target, "target", "f.txt")
+	blob := strings.TrimSpace(gitIn(t, e.repo, "hash-object", "-w", filepath.Join(target, "target")))
+	gitIn(t, e.repo, "update-index", "--add", "--cacheinfo", "120000,"+blob+",link")
+	gitIn(t, e.repo, "commit", "-q", "-m", "link")
+	link := filepath.Join(e.repo, "link")
+	symlinkErr := os.Symlink("f.txt", link)
+	data := []byte(gitIn(t, e.repo, "diff", "--binary", "--full-index", "--no-renames", "HEAD", noLink))
+	serveGen(e.api, data, sumHex(data))
+	if code := e.gen(genOpts("rm", "link")); code != out.ExitPatchRefused {
+		t.Fatalf("exit %d, want 6; stdout %q; stderr %q", code, e.stdout.String(), e.stderr.String())
+	}
+	if !strings.Contains(e.stdout.String(), "\nrefused link: symlink\n") {
+		t.Fatalf("stdout %q", e.stdout.String())
+	}
+	if _, err := os.Lstat(link); symlinkErr == nil && err != nil {
+		t.Fatalf("a refused patch removed the link: %v", err)
+	}
+}
+
+// --allow-sensitive lifts sensitive_refused only: a Fix line that offers it for
+// another problem leads to the same refusal again.
+func TestGenOffersAllowSensitiveOnlyWhenItLiftsEveryProblem(t *testing.T) {
+	for _, withSensitive := range []bool{false, true} {
+		name := "symlink"
+		if withSensitive {
+			name = "symlink and sensitive path"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newGenEnv(t)
+			noLink := e.sha
+			blob := strings.TrimSpace(gitIn(t, e.repo, "rev-parse", "HEAD:f.txt"))
+			gitIn(t, e.repo, "update-index", "--add", "--cacheinfo", "120000,"+blob+",link")
+			gitIn(t, e.repo, "commit", "-q", "-m", "link")
+			data := []byte(gitIn(t, e.repo, "diff", "--binary", "--full-index", "--no-renames", "HEAD", noLink))
+			if withSensitive {
+				data = append(data, e.sensitiveFile()...)
+			}
+			serveGen(e.api, data, sumHex(data))
+			if code := e.gen(genOpts("rm", "link")); code != out.ExitPatchRefused {
+				t.Fatalf("exit %d, want 6; stdout %q; stderr %q", code, e.stdout.String(), e.stderr.String())
+			}
+			got := e.stderr.String()
+			if strings.Contains(got, "--allow-sensitive") || !strings.Contains(got, "then run: gatehaul gen -- 'rm link'") {
+				t.Fatalf("stderr %q", got)
+			}
+		})
+	}
+}
+
+func TestGenBlamesCoreHooksPathWhenGitCannotResolveIt(t *testing.T) {
+	e := newGenEnv(t)
+	data := e.twoFiles()
+	serveGen(e.api, data, sumHex(data))
+	gitIn(t, e.repo, "config", "core.hooksPath", "./")
+	code := e.gen(genOpts("gofmt", "-w", "."))
+	if code == out.ExitOK {
+		t.Skip("this git resolves ./")
+	}
+	got := e.stderr.String()
+	if code != out.ExitInfra || !strings.Contains(got, "\nFix: ") || !strings.Contains(got, "git config --show-origin core.hooksPath") || strings.Contains(got, "git fsck") {
+		t.Fatalf("exit %d; stderr %q", code, got)
+	}
+	// What the Fix: line says is enough to apply the patch.
+	gitIn(t, e.repo, "config", "--unset", "core.hooksPath")
+	e.reset()
+	if code := e.c.Apply(context.Background(), ApplyOptions{}); code != out.ExitOK {
+		t.Fatalf("apply: exit %d; stderr %q", code, e.stderr.String())
+	}
+	if !exists(e.repo, "pkg/new.go") {
+		t.Fatal("the patch was not applied")
+	}
+}
+
 func TestGenAllowSensitiveLetsTheSensitivePatchThrough(t *testing.T) {
 	e := newGenEnv(t)
 	data := e.sensitiveFile()
