@@ -195,6 +195,18 @@ func (c *Controller) cancelReport(r *jobResult, cancelled bool, note string, asJ
 	case r.code == out.CodeHostGone, r.code == out.CodeHostReplaced:
 		// The job died with its host. Its next command starts it again, which
 		// is not what someone who cancels it wants.
+	case r.state == job.Succeeded && r.d.Gate != nil:
+		// The command succeeding says nothing of the gate. Only read, as status
+		// does.
+		var v GateReport
+		switch ok, err := c.Cache.LoadVerdict(r.d.ID, &v); {
+		case err != nil || !ok:
+			rep.Next = c.command("wait", r.d.ID)
+			rep.Note += "; the gate has no verdict yet: it is not green"
+		case v.Exit != out.ExitOK:
+			rep.Next, rep.Code = c.command("log", r.d.ID), string(v.Code)
+			rep.Note += "; the gate is not green"
+		}
 	default:
 		rep.Next = r.next(c.Self)
 	}
@@ -212,6 +224,8 @@ func writeCancelText(w io.Writer, rep CancelReport) {
 	fmt.Fprintf(w, "job=%s state=%s host=%s\n", rep.ID, rep.State, rep.Host)
 	if rep.State != string(job.Succeeded) {
 		writeDiagnostic(w, rep.FailureKind, rep.Stage, rep.Code, rep.Reason)
+	} else {
+		writeDiagnostic(w, "", "", rep.Code, "")
 	}
 	if rep.Note != "" && rep.Note != rep.Reason {
 		fmt.Fprintf(w, "# %s\n", rep.Note)

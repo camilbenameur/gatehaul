@@ -310,3 +310,46 @@ func TestCancelNeverSuggestsToRunTheCommandAgain(t *testing.T) {
 		})
 	}
 }
+
+// A gate whose command succeeded is green only by its verdict, which cancel
+// reads and never computes, whether the job had ended before or during the call.
+func TestCancelOfASucceededGateThatIsNotGreen(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		verdict *GateReport
+		next    string
+		note    string
+		code    string
+	}{
+		{"none yet", nil, "gatehaul wait " + mineID, "; the gate has no verdict yet: it is not green", ""},
+		{"false green", &GateReport{Verdict: "false_green", Exit: out.ExitFalseGreen, Code: out.CodeZeroTests},
+			"gatehaul log " + mineID, "; the gate is not green", "zero_tests"},
+		{"green", &GateReport{Verdict: "green"}, "", "", ""},
+	} {
+		for _, cached := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s cached=%v", tc.name, cached), func(t *testing.T) {
+				e := newEnv(t, running(1))
+				done := runner.JobStatus{Schema: 1, ID: mineID, State: "succeeded", HostID: "hid-1"}
+				err := e.cache.SaveDispatch(job.Dispatch{ID: mineID, Repo: "o/r", Host: "gatehaul-1", HostNum: 1, HostID: "hid-1",
+					Ref: "refs/heads/main", Key: "main-abcdef", SHA: headSHA, Kind: runner.KindRun, Cmd: "make test", Gate: &job.GateSpec{Parser: "auto"}})
+				if err == nil && cached {
+					err = e.cache.SaveStatus(done)
+				}
+				if err == nil && tc.verdict != nil {
+					err = e.cache.SaveVerdict(mineID, tc.verdict)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.api.cancelFn = func(string) (runner.JobStatus, error) { return done, nil }
+				code := e.c.Cancel(context.Background(), CancelOptions{ID: mineID, JSON: true})
+				var rep CancelReport
+				decode(t, e.stdout, &rep)
+				want := "it was already succeeded: nothing to cancel" + tc.note
+				if code != out.ExitOK || rep.Next != tc.next || rep.Note != want || rep.Code != tc.code || len(e.git.Calls()) != 0 {
+					t.Errorf("exit %d, report %+v, git calls %v", code, rep, e.git.Calls())
+				}
+			})
+		}
+	}
+}
