@@ -28,6 +28,8 @@ func TestGateSeesAChangeHiddenFromGitStatus(t *testing.T) {
 		"commit":           "git -c user.name=t -c user.email=t@example.com commit -q -am generated",
 		"skip-worktree":    "git update-index --skip-worktree f.txt",
 		"assume-unchanged": "git update-index --assume-unchanged f.txt",
+		// The index that the runner compares the tree with, from wt/<key>.
+		"flag in the runner's index": `GIT_INDEX_FILE="$PWD/../../jobs/$GATEHAUL_JOB/patch.idx" git update-index --skip-worktree f.txt`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newE2E(t)

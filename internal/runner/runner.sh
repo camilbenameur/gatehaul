@@ -1279,6 +1279,8 @@ PREP_ERR=
 LOG_TRUNC=false
 TREE_DIRTY=false
 PATCH_FIELD=
+BASE_TREE=
+BASE_SUM=
 
 # Runs in the job's own shell; "$2" is where the session id is recorded.
 # shellcheck disable=SC2016 # expanded by the child shell, on purpose
@@ -1444,7 +1446,9 @@ patch_git() {
 # out, which is not the work of the command. When git cannot read them all (a
 # file it cannot convert, a tree too big for PATCH_TIMEOUT_S), the index stays at
 # $JSHA. A submodule is recorded at the commit that $JSHA asks for: its directory
-# may still be where an earlier job left it, until the command updates it.
+# may still be where an earlier job left it, until the command updates it. The
+# command can reach the files of the job, so the tree and the checksum of the
+# index stay in this shell.
 record_tree() {
   rm -f -- "$JD/patch.idx" "$JD/patch.idx.lock"
   PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
@@ -1454,6 +1458,20 @@ record_tree() {
     PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
   fi
   patch_git ls-tree -r -z "$JSHA" | { grep -z '^160000 ' || true; } | patch_git update-index -z --index-info || return 1
+  BASE_TREE=$(patch_git write-tree) || return 1
+  BASE_SUM=$(sha256sum <"$JD/patch.idx") || return 1
+}
+
+# restore_index: the command may have flagged files in the private index, which
+# would hide its changes. An index that is not the one record_tree left is built
+# again from the tree it recorded.
+restore_index() {
+  local f=$JD/patch.idx
+  if [ -f "$f" ] && [ ! -L "$f" ] && [ "$(sha256sum <"$f")" = "$BASE_SUM" ]; then
+    return 0
+  fi
+  rm -f -- "$f" "$f.lock"
+  patch_git read-tree "$BASE_TREE" >/dev/null 2>&1
 }
 
 # tree_changed: true if a tracked file is no longer what record_tree saw,
@@ -1461,16 +1479,17 @@ record_tree() {
 # fails counts as a change.
 tree_changed() {
   PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
+  restore_index || return 0
   patch_git update-index -q --refresh >/dev/null 2>&1 || true
   ! patch_git diff-files --quiet --ignore-submodules=untracked >/dev/null 2>&1
 }
 
-# drop_unnormalised BASE: some files already differed from $JSHA in the tree BASE,
+# drop_unnormalised: some files already differed from $JSHA in the tree BASE_TREE,
 # before the command (see record_tree). Those it left alone go back to what $JSHA
 # holds in the private index: they are not part of its patch.
 drop_unnormalised() {
-  patch_git diff-tree -r -z --name-only --no-renames "$JSHA" "$1" | sort -z >"$JD/patch.before" || return $?
-  patch_git diff --cached -z --name-only --no-renames --ignore-submodules=none "$1" -- | sort -z >"$JD/patch.changed" || return $?
+  patch_git diff-tree -r -z --name-only --no-renames "$JSHA" "$BASE_TREE" | sort -z >"$JD/patch.before" || return $?
+  patch_git diff --cached -z --name-only --no-renames --ignore-submodules=none "$BASE_TREE" -- | sort -z >"$JD/patch.changed" || return $?
   comm -z -23 "$JD/patch.before" "$JD/patch.changed" >"$JD/patch.same" || return $?
   if [ -s "$JD/patch.same" ]; then
     patch_git --literal-pathspecs reset -q --pathspec-from-file="$JD/patch.same" --pathspec-file-nul "$JSHA" || return $?
@@ -1485,20 +1504,19 @@ drop_unnormalised() {
 # git's stderr goes to patch.err. Returns git's status; 124 or 137 is the
 # timeout, 153 is SIGXFSZ (the size limit).
 compute_patch() {
-  local idx blocks base
+  local idx blocks
   ulimit -c 0 2>/dev/null || true
   rm -f -- "$JD/patch.idx.lock" "$JD/patch.tmp"
   : >"$JD/patch.err"
   PATCH_DEADLINE=$((EPOCHSECONDS + PATCH_TIMEOUT_S))
-  base=$(patch_git write-tree 2>>"$JD/patch.err") || return $?
   idx=$(stat -c %s -- "$JD/patch.idx") || return 1
   # ulimit -f counts 1024-byte blocks and applies to every file git writes: the
   # index (as big as the tree), loose objects and the patch itself.
   blocks=$(((2 * idx + 4 * MAX_PATCH_BYTES) / 1024 + 1))
   ulimit -f "$blocks" 2>/dev/null || true
   patch_git -c core.excludesFile="$JD/pre-ignored" add -A --pathspec-from-file="$JD/patch.spec" --pathspec-file-nul 2>>"$JD/patch.err" || return $?
-  if [ "$base" != "$(patch_git rev-parse --verify --quiet "$JSHA^{tree}")" ]; then
-    drop_unnormalised "$base" 2>>"$JD/patch.err" || return $?
+  if [ "$BASE_TREE" != "$(patch_git rev-parse --verify --quiet "$JSHA^{tree}")" ]; then
+    drop_unnormalised 2>>"$JD/patch.err" || return $?
   fi
   patch_git diff --cached --binary --full-index --no-ext-diff --no-textconv --no-renames \
     --no-color --ignore-submodules=none --src-prefix=a/ --dst-prefix=b/ "$JSHA" -- \

@@ -94,6 +94,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) host.Backend) {
 		{"gen_patch_over_the_limit_fails", scenarioGenPatchTooLarge},
 		{"gen_patch_failure_has_a_reason", scenarioGenPatchReason},
 		{"gen_patch_leaves_out_files_that_are_not_normalised", scenarioGenNotNormalised},
+		{"gen_patch_after_the_runner_index_was_flagged", scenarioGenIndexFlagged},
 		{"refused_bundle_has_a_reason", scenarioRefusedBundle},
 		{"job_of_a_submit_still_at_work_is_queued", scenarioSubmitting},
 		{"full_disk_does_not_block_the_host", scenarioFullDisk},
@@ -1597,6 +1598,22 @@ func scenarioGenPatchReason(t *testing.T, b host.Backend) {
 	wantContains(t, "reason", st.Reason, "commit")
 	_, err := r.c.Patch(t.Context(), req.ID)
 	wantRemote(t, err, runner.ErrCodeNoPatch)
+}
+
+// scenarioGenIndexFlagged: a command that reaches the index of the runner, from
+// wt/<key>, hides nothing from the gate or from the patch.
+func scenarioGenIndexFlagged(t *testing.T, b host.Backend) {
+	r := newRig(t, b)
+	req := r.genReq(`echo changed >> f.txt
+GIT_INDEX_FILE="$PWD/../../jobs/$GATEHAUL_JOB/patch.idx" git update-index --skip-worktree f.txt`,
+		r.commit("f.txt", "hello\n"))
+	r.submit(req)
+	st := r.waitDone(req.ID)
+	wantState(t, st, "succeeded")
+	if !st.TreeDirty {
+		t.Errorf("tree_dirty_after = false for a modified tracked file")
+	}
+	wantContains(t, "patch", string(r.patchBytes(st)), "+changed")
 }
 
 // scenarioRefusedBundle: what git says about a bundle it refuses is in the
